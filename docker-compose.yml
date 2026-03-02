@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  telealert:
+    build: .
+    container_name: telealert
+    restart: unless-stopped
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - ALCHEMY_API_KEY=${ALCHEMY_API_KEY:-}
+      - INFURA_API_KEY=${INFURA_API_KEY:-}
+    volumes:
+      - ./data:/root/data
+      - ./logs:/root/logs
+      - ./backups:/root/backups
+      - ./configs/config.yaml:/root/configs/config.yaml:ro
+      - ./configs/chains.yaml:/root/configs/chains.yaml:ro
+    # Uncomment if you want to expose health check endpoint
+    # ports:
+    #   - "8080:8080"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

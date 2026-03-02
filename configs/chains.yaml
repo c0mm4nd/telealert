@@ -1,0 +1,89 @@
+chains:
+  - chain_id: 1
+    name: "Ethereum"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://eth.llamarpc.com"
+      - "https://rpc.ankr.com/eth"
+      - "https://ethereum.publicnode.com"
+    ws_urls:
+      - "wss://ethereum.publicnode.com"
+    explorer_url: "https://etherscan.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 56
+    name: "BNB Smart Chain"
+    symbol: "BNB"
+    rpc_urls:
+      - "https://bsc-dataseed1.binance.org"
+      - "https://bsc-dataseed2.binance.org"
+      - "https://rpc.ankr.com/bsc"
+    ws_urls:
+      - "wss://bsc-ws-node.nariox.org:443"
+    explorer_url: "https://bscscan.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 137
+    name: "Polygon"
+    symbol: "MATIC"
+    rpc_urls:
+      - "https://polygon-rpc.com"
+      - "https://rpc.ankr.com/polygon"
+    ws_urls:
+      - "wss://polygon-bor.publicnode.com"
+    explorer_url: "https://polygonscan.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 42161
+    name: "Arbitrum One"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://arb1.arbitrum.io/rpc"
+      - "https://rpc.ankr.com/arbitrum"
+      - "https://arbitrum.publicnode.com"
+    ws_urls:
+      - "wss://arb1.arbitrum.io/ws"
+    explorer_url: "https://arbiscan.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 10
+    name: "Optimism"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://mainnet.optimism.io"
+      - "https://rpc.ankr.com/optimism"
+      - "https://optimism.publicnode.com"
+    ws_urls:
+      - "wss://optimism.publicnode.com"
+    explorer_url: "https://optimistic.etherscan.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 43114
+    name: "Avalanche C-Chain"
+    symbol: "AVAX"
+    rpc_urls:
+      - "https://api.avax.network/ext/bc/C/rpc"
+      - "https://rpc.ankr.com/avalanche"
+      - "https://avalanche.publicnode.com"
+    ws_urls:
+      - "wss://avalanche.publicnode.com"
+    explorer_url: "https://snowtrace.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 8453
+    name: "Base"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://mainnet.base.org"
+      - "https://base.publicnode.com"
+    ws_urls:
+      - "wss://base.publicnode.com"
+    explorer_url: "https://basescan.org"
+    decimals: 18
+    is_active: true

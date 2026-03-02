@@ -1,0 +1,34 @@
+# Binaries
+telealert
+telealert-*
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test files
+*.test
+*.out
+
+# Data directories
+data/
+logs/
+backups/
+
+# Configuration files
+configs/config.yaml
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+vendor/
