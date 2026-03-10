@@ -78,12 +78,12 @@ func (b *Bot) run(ctx context.Context) {
 			b.api.StopReceivingUpdates()
 			return
 		case update := <-updates:
-			if update.Message == nil {
-				continue
+			switch {
+			case update.Message != nil:
+				b.handleMessage(update.Message)
+			case update.CallbackQuery != nil:
+				b.handleCallbackQuery(update.CallbackQuery)
 			}
-
-			// Process message
-			b.handleMessage(update.Message)
 		}
 	}
 }
@@ -116,58 +116,47 @@ func (b *Bot) handleMessage(message *tgbotapi.Message) {
 	}
 }
 
+// handleCallbackQuery handles inline keyboard callbacks.
+func (b *Bot) handleCallbackQuery(callback *tgbotapi.CallbackQuery) {
+	if callback == nil || callback.From == nil {
+		return
+	}
+
+	if b.handleWizardCallback(callback) {
+		return
+	}
+
+	user, err := b.storage.GetOrCreateUser(
+		callback.From.ID,
+		callback.From.UserName,
+		callback.From.FirstName,
+		callback.From.LastName,
+		callback.From.LanguageCode,
+	)
+	if err != nil {
+		b.log.Error("Failed to get/create user from callback", zap.Error(err))
+		b.answerCallbackQuery(callback.ID, "用户初始化失败")
+		return
+	}
+
+	if b.handleCommandCallback(callback, user) {
+		return
+	}
+
+	b.answerCallbackQuery(callback.ID, "暂不支持该操作。")
+}
+
 // handleCommand handles bot commands
 func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 	command := message.Command()
+	args := strings.TrimSpace(message.CommandArguments())
 
 	b.log.Info("Received command",
 		zap.String("command", command),
 		zap.Int64("user_id", user.TelegramID),
 	)
 
-	var response string
-
-	switch command {
-	case "start":
-		response = b.handleStart(user)
-	case "help":
-		response = b.handleHelp()
-	case "chains":
-		response = b.handleChains()
-	case "stats":
-		response = b.handleStats()
-	case "recentalerts":
-		response = b.handleRecentAlerts(user, strings.TrimSpace(message.CommandArguments()))
-	case "mymonitors":
-		response = b.handleMyMonitors(user)
-	case "monitor":
-		response = b.handleMonitorDetail(user, strings.TrimSpace(message.CommandArguments()))
-	case "editmonitor":
-		var started bool
-		response, started = b.handleEditMonitor(message.Chat.ID, user, strings.TrimSpace(message.CommandArguments()))
-		if started {
-			return
-		}
-	case "pausemonitor":
-		response = b.handlePauseMonitor(user, strings.TrimSpace(message.CommandArguments()))
-	case "resumemonitor":
-		response = b.handleResumeMonitor(user, strings.TrimSpace(message.CommandArguments()))
-	case "deletemonitor":
-		response = b.handleDeleteMonitor(user, strings.TrimSpace(message.CommandArguments()))
-	case "newmonitor":
-		b.startMonitorWizard(message.Chat.ID, user)
-		return
-	case "cancel":
-		if b.cancelMonitorWizard(user.TelegramID) {
-			response = "已取消当前监控创建 / 编辑流程。"
-		} else {
-			response = "当前没有进行中的创建 / 编辑流程。"
-		}
-	default:
-		response = "未知命令。请使用 /help 查看可用命令。"
-	}
-
-	b.sendMessage(message.Chat.ID, response)
+	b.executeCommand(message.Chat.ID, user, command, args)
 }
 
 // handleStart handles /start command
@@ -181,7 +170,7 @@ TeleAlert 是一个强大的区块链监控告警系统。
 📈 合约状态 - 调用任意只读方法监控返回值
 💸 交易活动 - 监控地址的交易
 
-使用 /help 查看所有命令。
+使用下方按钮继续。
 
 用户 ID: %d
 `, user.ID)
@@ -189,29 +178,29 @@ TeleAlert 是一个强大的区块链监控告警系统。
 
 // handleHelp handles /help command
 func (b *Bot) handleHelp() string {
-	return `📖 可用命令：
+	return `📖 使用说明：
 
-/start - 开始使用
-/help - 显示此帮助信息
-/chains - 查看支持的区块链
-/stats - 查看系统统计
-/recentalerts [n] - 查看最近告警
-/mymonitors - 查看我的监控
-/monitor <id> - 查看单个监控详情
-/editmonitor <id> - 编辑监控
-/pausemonitor <id> - 暂停监控
-/resumemonitor <id> - 恢复监控
-/deletemonitor <id> - 删除监控
-/newmonitor - 创建新监控
-/cancel - 取消当前创建 / 编辑流程
+通过下方按钮可以进入：
+- 新建监控
+- 我的监控
+- 最近告警
+- 支持链
+- 系统统计
+
+监控详情页可直接点击按钮进行：
+- 编辑
+- 暂停 / 恢复
+- 删除
 
 支持创建：状态 / 余额 / 事件 / 交易 监控。
 
 利率 preset 用法：
-1. 发送 /newmonitor
+1. 点击“新建监控”
 2. 选择“状态”
 3. 选择链
-4. 在“合约地址”步骤直接输入：morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow`
+4. 在“合约地址”步骤直接输入：morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow
+
+创建或编辑过程中可随时点击“取消”。`
 }
 
 // handleChains handles /chains command
@@ -309,7 +298,7 @@ func (b *Bot) handleMyMonitors(user *models.User) string {
 		return "❌ 获取监控列表失败，请稍后重试。"
 	}
 	if len(configs) == 0 {
-		return "你还没有创建任何监控。发送 /newmonitor 开始创建。"
+		return "你还没有创建任何监控。点击下方“新建监控”开始创建。"
 	}
 
 	monitorIDs := make([]int64, 0, len(configs))
@@ -334,12 +323,12 @@ func (b *Bot) handleMyMonitors(user *models.User) string {
 func (b *Bot) handleMonitorDetail(user *models.User, rawArgs string) string {
 	args := strings.Fields(strings.TrimSpace(rawArgs))
 	if len(args) != 1 {
-		return "用法：/monitor <id>\n例如：/monitor 1"
+		return "请选择一个有效监控，或从“我的监控”中进入详情。"
 	}
 
 	monitorID, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil || monitorID <= 0 {
-		return "监控 ID 必须是正整数。\n用法：/monitor <id>"
+		return "监控 ID 必须是正整数。请从“我的监控”中选择监控。"
 	}
 
 	config, err := b.storage.GetMonitorConfig(monitorID)
@@ -498,11 +487,11 @@ func (b *Bot) handleDeleteMonitor(user *models.User, rawArgs string) string {
 func parseMonitorIDArg(rawArgs string, command string) (int64, string, bool) {
 	args := strings.Fields(strings.TrimSpace(rawArgs))
 	if len(args) != 1 {
-		return 0, fmt.Sprintf("用法：/%s <id>\n例如：/%s 1", command, command), false
+		return 0, "请选择一个有效监控，或从“我的监控”中选择操作。", false
 	}
 	monitorID, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil || monitorID <= 0 {
-		return 0, fmt.Sprintf("监控 ID 必须是正整数。\n用法：/%s <id>", command), false
+		return 0, "监控 ID 必须是正整数。请从“我的监控”中选择监控。", false
 	}
 	return monitorID, "", true
 }
@@ -588,7 +577,6 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 		fmt.Sprintf("可编辑项: %s", strings.Join(editableFieldLabels(config), " / ")),
 		fmt.Sprintf("创建时间: %s", formatMonitorSummaryTime(&config.CreatedAt)),
 		fmt.Sprintf("更新时间: %s", formatMonitorSummaryTime(&config.UpdatedAt)),
-		fmt.Sprintf("操作: /editmonitor %d / /pausemonitor %d / /resumemonitor %d / /deletemonitor %d", config.ID, config.ID, config.ID, config.ID),
 		"",
 		"最近告警：",
 	)
@@ -618,15 +606,83 @@ func (b *Bot) SendAlert(userID int64, message string) error {
 
 // sendMessage sends a message to a chat
 func (b *Bot) sendMessage(chatID int64, text string) {
+	b.sendMessageWithMarkup(chatID, text, nil)
+}
+
+func (b *Bot) sendMessageWithInlineKeyboard(chatID int64, text string, markup tgbotapi.InlineKeyboardMarkup) {
+	b.sendMessageWithMarkup(chatID, text, markup)
+}
+
+func (b *Bot) sendMessageWithMarkup(chatID int64, text string, markup interface{}) {
 	if b.api == nil {
 		return
 	}
 
 	msg := tgbotapi.NewMessage(chatID, text)
+	if finalMarkup := b.normalizeReplyMarkup(chatID, markup); finalMarkup != nil {
+		msg.ReplyMarkup = finalMarkup
+	}
 
 	if _, err := b.api.Send(msg); err != nil {
 		b.log.Error("Failed to send message",
 			zap.Int64("chat_id", chatID),
+			zap.Error(err),
+		)
+	}
+}
+
+func (b *Bot) normalizeReplyMarkup(chatID int64, markup interface{}) interface{} {
+	if !b.chatHasActiveSession(chatID) {
+		return markup
+	}
+
+	cancelMarkup := wizardCancelKeyboard()
+	switch typed := markup.(type) {
+	case nil:
+		return cancelMarkup
+	case tgbotapi.InlineKeyboardMarkup:
+		return mergeInlineKeyboards(typed, cancelMarkup)
+	case *tgbotapi.InlineKeyboardMarkup:
+		if typed == nil {
+			return cancelMarkup
+		}
+		return mergeInlineKeyboards(*typed, cancelMarkup)
+	default:
+		return markup
+	}
+}
+
+func mergeInlineKeyboards(base tgbotapi.InlineKeyboardMarkup, extra tgbotapi.InlineKeyboardMarkup) tgbotapi.InlineKeyboardMarkup {
+	if inlineKeyboardHasCallback(base, commandCallbackData("menu", "cancel")) {
+		return base
+	}
+
+	rows := make([][]tgbotapi.InlineKeyboardButton, 0, len(base.InlineKeyboard)+len(extra.InlineKeyboard))
+	rows = append(rows, base.InlineKeyboard...)
+	rows = append(rows, extra.InlineKeyboard...)
+	return tgbotapi.NewInlineKeyboardMarkup(rows...)
+}
+
+func inlineKeyboardHasCallback(markup tgbotapi.InlineKeyboardMarkup, callbackData string) bool {
+	for _, row := range markup.InlineKeyboard {
+		for _, button := range row {
+			if button.CallbackData != nil && *button.CallbackData == callbackData {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *Bot) answerCallbackQuery(callbackID string, text string) {
+	if b.api == nil || strings.TrimSpace(callbackID) == "" {
+		return
+	}
+
+	callback := tgbotapi.NewCallback(callbackID, text)
+	if _, err := b.api.Request(callback); err != nil {
+		b.log.Error("Failed to answer callback query",
+			zap.String("callback_id", callbackID),
 			zap.Error(err),
 		)
 	}
@@ -671,6 +727,18 @@ func (b *Bot) clearSession(telegramID int64) {
 	delete(b.sessions, telegramID)
 }
 
+func (b *Bot) chatHasActiveSession(chatID int64) bool {
+	b.sessionMu.RLock()
+	defer b.sessionMu.RUnlock()
+
+	for _, session := range b.sessions {
+		if session != nil && session.ChatID == chatID {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Bot) chainMap() map[int64]*models.Chain {
 	chains, err := b.storage.GetAllActiveChains()
 	if err != nil {
@@ -696,8 +764,6 @@ func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[in
 		fmt.Sprintf("%s #%d [%s] %s", status, config.ID, monitorTypeLabel(config.MonitorType), config.Name),
 		fmt.Sprintf("链: %s", chainName),
 		fmt.Sprintf("目标: %s", utils.ShortenAddress(config.TargetAddress)),
-		fmt.Sprintf("详情: /monitor %d", config.ID),
-		fmt.Sprintf("编辑: /editmonitor %d", config.ID),
 	}
 
 	switch config.MonitorType {
@@ -816,11 +882,11 @@ func parseRecentAlertsLimit(rawArgs string) (int, string, bool) {
 		return 5, "", true
 	}
 	if len(args) != 1 {
-		return 0, "用法：/recentalerts [n]\n例如：/recentalerts 5", false
+		return 0, "告警条数格式不正确，请输入单个正整数。", false
 	}
 	limit, err := strconv.Atoi(args[0])
 	if err != nil || limit <= 0 {
-		return 0, "告警条数必须是正整数。\n用法：/recentalerts [n]", false
+		return 0, "告警条数必须是正整数。", false
 	}
 	if limit > 20 {
 		limit = 20
@@ -858,9 +924,6 @@ func (b *Bot) formatRecentAlertListItem(alert *models.Alert, monitorByID map[int
 	}
 	if summary := truncateBotText(singleLineBotText(alert.Message), 120); summary != "" {
 		lines = append(lines, fmt.Sprintf("摘要: %s", summary))
-	}
-	if config != nil {
-		lines = append(lines, fmt.Sprintf("详情: /monitor %d", config.ID))
 	}
 
 	return strings.Join(lines, "\n")

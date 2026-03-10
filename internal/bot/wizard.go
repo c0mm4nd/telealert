@@ -82,6 +82,298 @@ type monitorWizardSession struct {
 	Original   *models.MonitorConfig
 }
 
+const (
+	wizardCallbackPrefix             = "wiz"
+	wizardCallbackActionMonitorType  = "type"
+	wizardCallbackActionChain        = "chain"
+	wizardCallbackActionEditField    = "field"
+	wizardCallbackActionMorphoMode   = "morpho"
+	wizardCallbackActionCondition    = "condition"
+	wizardCallbackActionTxDirection  = "txdir"
+	wizardCallbackActionBalanceToken = "balance"
+)
+
+type editFieldOption struct {
+	Field monitorEditField
+	Label string
+}
+
+func wizardCallbackData(action string, value string) string {
+	return fmt.Sprintf("%s:%s:%s", wizardCallbackPrefix, action, value)
+}
+
+func parseWizardCallbackData(data string) (string, string, bool) {
+	parts := strings.SplitN(strings.TrimSpace(data), ":", 3)
+	if len(parts) != 3 || parts[0] != wizardCallbackPrefix || parts[1] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+func (b *Bot) handleWizardCallback(callback *tgbotapi.CallbackQuery) bool {
+	action, value, ok := parseWizardCallbackData(callback.Data)
+	if !ok {
+		return false
+	}
+
+	session, exists := b.getSession(callback.From.ID)
+	if !exists {
+		b.answerCallbackQuery(callback.ID, "当前没有进行中的操作。")
+		return true
+	}
+
+	if callback.Message != nil {
+		if session.ChatID != 0 && session.ChatID != callback.Message.Chat.ID {
+			b.answerCallbackQuery(callback.ID, "这个按钮不属于当前会话。")
+			return true
+		}
+		session.ChatID = callback.Message.Chat.ID
+	}
+
+	input, label, ok := b.wizardCallbackInput(session, action, value)
+	if !ok {
+		b.answerCallbackQuery(callback.ID, "这个按钮已过期，请按最新提示操作。")
+		return true
+	}
+
+	if err := b.advanceWizard(session, input); err != nil {
+		b.log.Warn("Failed to advance monitor wizard from callback",
+			zap.Error(err),
+			zap.Int64("user_id", callback.From.ID),
+			zap.String("action", action),
+			zap.String("value", value),
+		)
+		if session.ChatID != 0 {
+			b.sendMessage(session.ChatID, fmt.Sprintf("❌ %s", err.Error()))
+		}
+		b.answerCallbackQuery(callback.ID, "操作失败")
+		return true
+	}
+
+	b.answerCallbackQuery(callback.ID, label)
+	return true
+}
+
+func (b *Bot) wizardCallbackInput(session *monitorWizardSession, action string, value string) (string, string, bool) {
+	switch session.Step {
+	case stepMonitorType:
+		if action != wizardCallbackActionMonitorType {
+			return "", "", false
+		}
+		monitorType, ok := parseMonitorType(value)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", monitorTypeLabel(string(monitorType))), true
+	case stepChain:
+		if action != wizardCallbackActionChain {
+			return "", "", false
+		}
+		chain, ok := b.findChain(value)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", chain.Name), true
+	case stepEditField:
+		if action != wizardCallbackActionEditField {
+			return "", "", false
+		}
+		field, ok := parseEditField(value, session.Draft)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", editFieldDisplayLabel(field)), true
+	case stepMorphoMode:
+		if action != wizardCallbackActionMorphoMode {
+			return "", "", false
+		}
+		presetKind, ok := parseMorphoPresetMode(value)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", morphoModeLabel(presetKind)), true
+	case stepBalanceToken:
+		if action != wizardCallbackActionBalanceToken || !isNativeBalance(value) {
+			return "", "", false
+		}
+		return value, "已选择：原生币", true
+	case stepCondition:
+		if action != wizardCallbackActionCondition {
+			return "", "", false
+		}
+		condition, ok := parseCondition(value)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", conditionButtonLabel(condition)), true
+	case stepTxDirection:
+		if action != wizardCallbackActionTxDirection {
+			return "", "", false
+		}
+		direction, ok := parseTxDirection(value)
+		if !ok {
+			return "", "", false
+		}
+		return value, fmt.Sprintf("已选择：%s", txDirectionButtonLabel(direction)), true
+	default:
+		return "", "", false
+	}
+}
+
+func (b *Bot) sendMonitorTypePrompt(chatID int64) {
+	b.sendMessageWithInlineKeyboard(chatID, monitorTypePrompt(), monitorTypeKeyboard())
+}
+
+func (b *Bot) sendChainPrompt(chatID int64, text string) {
+	keyboard, ok := b.chainSelectionKeyboard()
+	if !ok {
+		b.sendMessage(chatID, text)
+		return
+	}
+	b.sendMessageWithInlineKeyboard(chatID, text, keyboard)
+}
+
+func (b *Bot) sendEditFieldPrompt(chatID int64, config *models.MonitorConfig) {
+	b.sendMessageWithInlineKeyboard(chatID, editFieldPrompt(config), editFieldKeyboard(config))
+}
+
+func (b *Bot) sendMorphoModePrompt(chatID int64) {
+	b.sendMessageWithInlineKeyboard(chatID, morphoModePrompt(), morphoModeKeyboard())
+}
+
+func (b *Bot) sendBalanceTokenPrompt(chatID int64, text string) {
+	b.sendMessageWithInlineKeyboard(chatID, text, balanceTokenKeyboard())
+}
+
+func (b *Bot) sendConditionPrompt(chatID int64, text string, config *models.MonitorConfig) {
+	b.sendMessageWithInlineKeyboard(chatID, text, conditionKeyboard(config))
+}
+
+func (b *Bot) sendTxDirectionPrompt(chatID int64, text string) {
+	b.sendMessageWithInlineKeyboard(chatID, text, txDirectionKeyboard())
+}
+
+func monitorTypePrompt() string {
+	return `🛠️ 开始创建监控
+
+请选择监控类型：
+- 状态（支持利率 preset）
+- 余额
+- 事件
+- 交易
+
+可直接点击下面按钮，或回复类型名称。
+如果要创建利率 preset，请先选择“状态”，后续在“合约地址”步骤输入 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。
+可随时点击“取消”按钮结束当前操作。`
+}
+
+func monitorTypeKeyboard() tgbotapi.InlineKeyboardMarkup {
+	return tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("状态", wizardCallbackData(wizardCallbackActionMonitorType, "state")),
+			tgbotapi.NewInlineKeyboardButtonData("余额", wizardCallbackData(wizardCallbackActionMonitorType, "balance")),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("事件", wizardCallbackData(wizardCallbackActionMonitorType, "event")),
+			tgbotapi.NewInlineKeyboardButtonData("交易", wizardCallbackData(wizardCallbackActionMonitorType, "transaction")),
+		),
+	)
+}
+
+func (b *Bot) chainSelectionKeyboard() (tgbotapi.InlineKeyboardMarkup, bool) {
+	chains, err := b.storage.GetAllActiveChains()
+	if err != nil || len(chains) == 0 {
+		return tgbotapi.InlineKeyboardMarkup{}, false
+	}
+
+	sort.Slice(chains, func(i, j int) bool {
+		return chains[i].ChainID < chains[j].ChainID
+	})
+
+	buttons := make([]tgbotapi.InlineKeyboardButton, 0, len(chains))
+	for _, chain := range chains {
+		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(
+			fmt.Sprintf("%s (%d)", chain.Name, chain.ChainID),
+			wizardCallbackData(wizardCallbackActionChain, strconv.FormatInt(chain.ChainID, 10)),
+		))
+	}
+
+	return inlineKeyboardFromButtons(buttons, 2), true
+}
+
+func editFieldKeyboard(config *models.MonitorConfig) tgbotapi.InlineKeyboardMarkup {
+	options := editableFieldOptions(config)
+	buttons := make([]tgbotapi.InlineKeyboardButton, 0, len(options))
+	for _, option := range options {
+		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(
+			option.Label,
+			wizardCallbackData(wizardCallbackActionEditField, string(option.Field)),
+		))
+	}
+	return inlineKeyboardFromButtons(buttons, 2)
+}
+
+func morphoModeKeyboard() tgbotapi.InlineKeyboardMarkup {
+	return tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("Borrow", wizardCallbackData(wizardCallbackActionMorphoMode, "borrow")),
+			tgbotapi.NewInlineKeyboardButtonData("Supply / Earn", wizardCallbackData(wizardCallbackActionMorphoMode, "supply")),
+		),
+	)
+}
+
+func balanceTokenKeyboard() tgbotapi.InlineKeyboardMarkup {
+	return tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("原生币", wizardCallbackData(wizardCallbackActionBalanceToken, "native")),
+		),
+	)
+}
+
+func conditionKeyboard(config *models.MonitorConfig) tgbotapi.InlineKeyboardMarkup {
+	conditions := supportedConditions(conditionReturnType(config))
+	buttons := make([]tgbotapi.InlineKeyboardButton, 0, len(conditions))
+	for _, condition := range conditions {
+		parsedCondition, ok := parseCondition(condition)
+		if !ok {
+			continue
+		}
+		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(
+			conditionButtonLabel(parsedCondition),
+			wizardCallbackData(wizardCallbackActionCondition, condition),
+		))
+	}
+	return inlineKeyboardFromButtons(buttons, 3)
+}
+
+func txDirectionKeyboard() tgbotapi.InlineKeyboardMarkup {
+	return tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonData("转入", wizardCallbackData(wizardCallbackActionTxDirection, "in")),
+			tgbotapi.NewInlineKeyboardButtonData("转出", wizardCallbackData(wizardCallbackActionTxDirection, "out")),
+			tgbotapi.NewInlineKeyboardButtonData("双向", wizardCallbackData(wizardCallbackActionTxDirection, "both")),
+		),
+	)
+}
+
+func inlineKeyboardFromButtons(buttons []tgbotapi.InlineKeyboardButton, perRow int) tgbotapi.InlineKeyboardMarkup {
+	if perRow <= 0 {
+		perRow = 2
+	}
+
+	rows := make([][]tgbotapi.InlineKeyboardButton, 0, (len(buttons)+perRow-1)/perRow)
+	for i := 0; i < len(buttons); i += perRow {
+		end := i + perRow
+		if end > len(buttons) {
+			end = len(buttons)
+		}
+		row := append([]tgbotapi.InlineKeyboardButton(nil), buttons[i:end]...)
+		rows = append(rows, row)
+	}
+
+	return tgbotapi.NewInlineKeyboardMarkup(rows...)
+}
+
 func (b *Bot) startMonitorWizard(chatID int64, user *models.User) {
 	b.setSession(user.TelegramID, &monitorWizardSession{
 		TelegramID: user.TelegramID,
@@ -95,17 +387,7 @@ func (b *Bot) startMonitorWizard(chatID int64, user *models.User) {
 		},
 	})
 
-	b.sendMessage(chatID, `🛠️ 开始创建监控
-
-请选择监控类型：
-- 状态（支持利率 preset）
-- 余额
-- 事件
-- 交易
-
-直接回复类型名称即可。
-如果要创建利率 preset，请先回复“状态”，后续在“合约地址”步骤输入 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。
-发送 /cancel 可随时取消。`)
+	b.sendMonitorTypePrompt(chatID)
 }
 
 func (b *Bot) startEditMonitorWizard(chatID int64, user *models.User, config *models.MonitorConfig) {
@@ -120,7 +402,7 @@ func (b *Bot) startEditMonitorWizard(chatID int64, user *models.User, config *mo
 		Original:   original,
 	})
 
-	b.sendMessage(chatID, editFieldPrompt(draft))
+	b.sendEditFieldPrompt(chatID, draft)
 }
 
 func (b *Bot) cancelMonitorWizard(telegramID int64) bool {
@@ -139,7 +421,7 @@ func (b *Bot) handleWizardMessage(message *tgbotapi.Message, user *models.User) 
 
 	text := strings.TrimSpace(message.Text)
 	if text == "" {
-		b.sendMessage(message.Chat.ID, "请输入有效内容，或发送 /cancel 取消当前操作。")
+		b.sendMessage(message.Chat.ID, "请输入有效内容，或点击“取消”按钮结束当前操作。")
 		return true
 	}
 
@@ -159,21 +441,21 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepMonitorType:
 		monitorType, ok := parseMonitorType(input)
 		if !ok {
-			b.sendMessage(session.ChatID, "请输入 状态 / 余额 / 事件 / 交易 之一。")
+			b.sendMonitorTypePrompt(session.ChatID)
 			return nil
 		}
 		session.Draft.MonitorType = string(monitorType)
 		session.Step = stepChain
-		b.sendMessage(session.ChatID, b.formatChainPrompt())
+		b.sendChainPrompt(session.ChatID, b.formatChainPrompt())
 		return nil
 
 	case stepChain:
 		chain, ok := b.findChain(input)
 		if !ok {
 			if session.Mode == wizardModeEdit && session.EditField == editFieldChain {
-				b.sendMessage(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
+				b.sendChainPrompt(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
 			} else {
-				b.sendMessage(session.ChatID, "未找到对应链，请回复链名称、符号或 chain ID。")
+				b.sendChainPrompt(session.ChatID, "未找到对应链，请点击按钮或回复链名称、符号、chain ID。")
 			}
 			return nil
 		}
@@ -213,7 +495,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepEditField:
 		field, ok := parseEditField(input, session.Draft)
 		if !ok {
-			b.sendMessage(session.ChatID, editFieldPrompt(session.Draft))
+			b.sendEditFieldPrompt(session.ChatID, session.Draft)
 			return nil
 		}
 		session.EditField = field
@@ -223,7 +505,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			b.sendMessage(session.ChatID, fmt.Sprintf("当前名称：%s\n请输入新的监控名称。", zeroIfEmpty(session.Draft.Name)))
 		case editFieldChain:
 			session.Step = stepChain
-			b.sendMessage(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
+			b.sendChainPrompt(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
 		case editFieldTargetAddress:
 			session.Step = stepTargetAddress
 			b.sendMessage(session.ChatID, editTargetAddressPrompt(session.Draft))
@@ -241,7 +523,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			b.sendMessage(session.ChatID, editPresetArgPrompt(session.Draft, presetKind))
 		case editFieldCondition:
 			session.Step = stepCondition
-			b.sendMessage(session.ChatID, editConditionPrompt(b.buildConditionPrompt(session.Draft), session.Draft))
+			b.sendConditionPrompt(session.ChatID, editConditionPrompt(b.buildConditionPrompt(session.Draft), session.Draft), session.Draft)
 		case editFieldThreshold:
 			condition := models.ThresholdCondition(session.Draft.ThresholdCondition)
 			if session.Draft.ThresholdCondition == "" {
@@ -274,7 +556,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			b.sendMessage(session.ChatID, editQueryPlanPrompt(session.Draft))
 		case editFieldBalanceToken:
 			session.Step = stepBalanceToken
-			b.sendMessage(session.ChatID, editBalanceTokenPrompt(session.Draft))
+			b.sendBalanceTokenPrompt(session.ChatID, editBalanceTokenPrompt(session.Draft))
 		case editFieldEventSignature:
 			session.Step = stepEventSignature
 			b.sendMessage(session.ChatID, editEventSignaturePrompt(session.Draft, b.eventSignaturePrompt()))
@@ -283,7 +565,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			b.sendMessage(session.ChatID, editEventTopicsPrompt(session.Draft))
 		case editFieldTxDirection:
 			session.Step = stepTxDirection
-			b.sendMessage(session.ChatID, editTxDirectionPrompt(session.Draft))
+			b.sendTxDirectionPrompt(session.ChatID, editTxDirectionPrompt(session.Draft))
 		case editFieldTxMinValue:
 			session.Step = stepTxMinValue
 			b.sendMessage(session.ChatID, editTxMinValuePrompt(session.Draft))
@@ -319,7 +601,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					session.Draft.TargetAddress = morphoAddress
 					if presetKind == ratePresetMorpho {
 						session.Step = stepMorphoMode
-						b.sendMessage(session.ChatID, morphoModePrompt())
+						b.sendMorphoModePrompt(session.ChatID)
 						return nil
 					}
 					session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
@@ -357,20 +639,20 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			b.sendMessage(session.ChatID, "请输入方法签名，例如 totalSupply()、balanceOf(address)、owner()。\n如需高级多步查询，请回复 advanced。")
 		case string(models.MonitorTypeBalance):
 			session.Step = stepBalanceToken
-			b.sendMessage(session.ChatID, "请输入代币合约地址；如果要监控原生币余额，请回复 native。")
+			b.sendBalanceTokenPrompt(session.ChatID, "请输入代币合约地址；如果要监控原生币余额，可点击“原生币”按钮或回复 native。")
 		case string(models.MonitorTypeEvent):
 			session.Step = stepEventSignature
 			b.sendMessage(session.ChatID, b.eventSignaturePrompt())
 		case string(models.MonitorTypeTransaction):
 			session.Step = stepTxDirection
-			b.sendMessage(session.ChatID, "请输入交易方向：in / out / both。")
+			b.sendTxDirectionPrompt(session.ChatID, txDirectionPrompt())
 		}
 		return nil
 
 	case stepMorphoMode:
 		presetKind, ok := parseMorphoPresetMode(input)
 		if !ok {
-			b.sendMessage(session.ChatID, "请输入 borrow / supply（或 earn）。")
+			b.sendMorphoModePrompt(session.ChatID)
 			return nil
 		}
 		session.PresetKind = presetKind
@@ -445,7 +727,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return b.finishWizard(session)
 		}
 		session.Step = stepCondition
-		b.sendMessage(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft))
+		b.sendConditionPrompt(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft), session.Draft)
 		return nil
 
 	case stepProtocolPresetArg:
@@ -469,7 +751,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return b.finishWizard(session)
 		}
 		session.Step = stepCondition
-		b.sendMessage(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft))
+		b.sendConditionPrompt(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft), session.Draft)
 		return nil
 
 	case stepStateQueryPlan:
@@ -519,7 +801,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return b.finishWizard(session)
 		}
 		session.Step = stepCondition
-		b.sendMessage(session.ChatID, b.buildConditionPrompt(session.Draft))
+		b.sendConditionPrompt(session.ChatID, b.buildConditionPrompt(session.Draft), session.Draft)
 		return nil
 
 	case stepBalanceToken:
@@ -528,7 +810,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		} else {
 			tokenAddress := utils.NormalizeAddress(input)
 			if tokenAddress == "" {
-				b.sendMessage(session.ChatID, "代币合约地址格式不正确，请重新输入。")
+				b.sendBalanceTokenPrompt(session.ChatID, "代币合约地址格式不正确，请重新输入；如果要监控原生币余额，可点击“原生币”按钮或回复 native。")
 				return nil
 			}
 			session.Draft.TokenAddress = tokenAddress
@@ -537,7 +819,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return b.finishWizard(session)
 		}
 		session.Step = stepCondition
-		b.sendMessage(session.ChatID, b.buildConditionPrompt(session.Draft))
+		b.sendConditionPrompt(session.ChatID, b.buildConditionPrompt(session.Draft), session.Draft)
 		return nil
 
 	case stepEventSignature:
@@ -568,7 +850,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepTxDirection:
 		direction, ok := parseTxDirection(input)
 		if !ok {
-			b.sendMessage(session.ChatID, "请输入 in / out / both。")
+			b.sendTxDirectionPrompt(session.ChatID, txDirectionPrompt())
 			return nil
 		}
 		session.Draft.TxDirection = direction
@@ -600,7 +882,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			if session.Mode == wizardModeEdit {
 				prompt = editConditionPrompt(prompt, session.Draft)
 			}
-			b.sendMessage(session.ChatID, prompt)
+			b.sendConditionPrompt(session.ChatID, prompt, session.Draft)
 			return nil
 		}
 		session.Draft.ThresholdCondition = string(condition)
@@ -670,7 +952,7 @@ func (b *Bot) finishWizard(session *monitorWizardSession) error {
 			return err
 		}
 		b.clearSession(session.TelegramID)
-		b.sendMessage(session.ChatID, formatEditSummary(config, chain))
+		b.sendMessageWithInlineKeyboard(session.ChatID, formatEditSummary(config, chain), monitorDetailKeyboard(config))
 		return nil
 	}
 
@@ -686,7 +968,7 @@ func (b *Bot) finishWizard(session *monitorWizardSession) error {
 	}
 
 	b.clearSession(session.TelegramID)
-	b.sendMessage(session.ChatID, formatCreationSummary(config, chain))
+	b.sendMessageWithInlineKeyboard(session.ChatID, formatCreationSummary(config, chain), monitorDetailKeyboard(config))
 	return nil
 }
 
@@ -701,7 +983,7 @@ func (b *Bot) formatChainPrompt() string {
 	})
 
 	var lines []string
-	lines = append(lines, "请选择区块链，回复链名称、符号或 chain ID：")
+	lines = append(lines, "请选择区块链，可点击按钮或回复链名称、符号、chain ID：")
 	for _, chain := range chains {
 		lines = append(lines, fmt.Sprintf("- %d: %s (%s)", chain.ChainID, chain.Name, chain.Symbol))
 	}
@@ -809,7 +1091,7 @@ func normalizeMethodSignature(input string) (string, error) {
 }
 
 func morphoModePrompt() string {
-	return "请选择 Morpho 利率类型：borrow / supply（或 earn）。"
+	return "请选择 Morpho 利率类型，可点击按钮或输入 borrow / supply（或 earn）。"
 }
 
 func morphoMarketIDPrompt(kind ratePresetKind) string {
@@ -969,7 +1251,7 @@ func parseCondition(input string) (models.ThresholdCondition, bool) {
 
 func conditionPrompt(returnType string) string {
 	conditions := supportedConditions(returnType)
-	return fmt.Sprintf("请输入监控条件：%s", strings.Join(conditions, " / "))
+	return fmt.Sprintf("请选择监控条件，可点击按钮或手动输入：%s", strings.Join(conditions, " / "))
 }
 
 func (b *Bot) buildConditionPrompt(config *models.MonitorConfig) string {
@@ -1168,15 +1450,15 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 		return editFieldReturnType, config.MonitorType == string(models.MonitorTypeState)
 	case "query_plan", "query plan", "查询方案", "高级查询":
 		return editFieldQueryPlan, config.MonitorType == string(models.MonitorTypeState)
-	case "asset", "token", "资产", "代币":
+	case "asset", "token", "资产", "代币", "balance_token":
 		return editFieldBalanceToken, config.MonitorType == string(models.MonitorTypeBalance)
 	case "event", "事件", "事件签名", "event_signature":
 		return editFieldEventSignature, config.MonitorType == string(models.MonitorTypeEvent)
-	case "topic", "topics", "事件topics", "过滤器":
+	case "topic", "topics", "event_topics", "事件topics", "过滤器":
 		return editFieldEventTopics, config.MonitorType == string(models.MonitorTypeEvent)
-	case "direction", "方向":
+	case "direction", "tx_direction", "方向":
 		return editFieldTxDirection, config.MonitorType == string(models.MonitorTypeTransaction)
-	case "min_value", "最小金额", "金额":
+	case "min_value", "tx_min_value", "最小金额", "金额":
 		return editFieldTxMinValue, config.MonitorType == string(models.MonitorTypeTransaction)
 	default:
 		return "", false
@@ -1251,39 +1533,107 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 	}
 	lines = append(lines,
 		"",
-		fmt.Sprintf("直接回复项目名称即可，例如：%s", strings.Join(labels, " / ")),
-		"发送 /cancel 可随时取消。",
+		fmt.Sprintf("直接点击下面按钮或回复项目名称即可，例如：%s", strings.Join(labels, " / ")),
+		"可随时点击“取消”按钮结束当前操作。",
 	)
 
 	return strings.Join(lines, "\n")
 }
 
 func editableFieldLabels(config *models.MonitorConfig) []string {
-	labels := []string{"名称", "链"}
+	options := editableFieldOptions(config)
+	labels := make([]string, 0, len(options))
+	for _, option := range options {
+		labels = append(labels, option.Label)
+	}
+	return labels
+}
+
+func editableFieldOptions(config *models.MonitorConfig) []editFieldOption {
+	options := []editFieldOption{
+		{Field: editFieldName, Label: editFieldDisplayLabel(editFieldName)},
+		{Field: editFieldChain, Label: editFieldDisplayLabel(editFieldChain)},
+	}
 	if !isRatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
-		labels = append(labels, "目标地址")
+		options = append(options, editFieldOption{Field: editFieldTargetAddress, Label: editFieldDisplayLabel(editFieldTargetAddress)})
 	}
 
 	switch config.MonitorType {
 	case string(models.MonitorTypeState):
 		if isRatePresetConfig(config) {
-			labels = append(labels, "预设参数")
+			options = append(options, editFieldOption{Field: editFieldPresetArg, Label: editFieldDisplayLabel(editFieldPresetArg)})
 		}
-		labels = append(labels, "方法", "返回类型", "查询方案")
+		options = append(options,
+			editFieldOption{Field: editFieldMethod, Label: editFieldDisplayLabel(editFieldMethod)},
+			editFieldOption{Field: editFieldReturnType, Label: editFieldDisplayLabel(editFieldReturnType)},
+			editFieldOption{Field: editFieldQueryPlan, Label: editFieldDisplayLabel(editFieldQueryPlan)},
+		)
 		if supportsMethodParamsEditing(config) || strings.TrimSpace(config.QueryPlan) == "" {
-			labels = append(labels, "参数")
+			options = append(options, editFieldOption{Field: editFieldMethodParams, Label: editFieldDisplayLabel(editFieldMethodParams)})
 		}
-		labels = append(labels, "条件", "阈值")
+		options = append(options,
+			editFieldOption{Field: editFieldCondition, Label: editFieldDisplayLabel(editFieldCondition)},
+			editFieldOption{Field: editFieldThreshold, Label: editFieldDisplayLabel(editFieldThreshold)},
+		)
 	case string(models.MonitorTypeBalance):
-		labels = append(labels, "资产", "条件", "阈值")
+		options = append(options,
+			editFieldOption{Field: editFieldBalanceToken, Label: editFieldDisplayLabel(editFieldBalanceToken)},
+			editFieldOption{Field: editFieldCondition, Label: editFieldDisplayLabel(editFieldCondition)},
+			editFieldOption{Field: editFieldThreshold, Label: editFieldDisplayLabel(editFieldThreshold)},
+		)
 	case string(models.MonitorTypeEvent):
-		labels = append(labels, "事件", "topics")
+		options = append(options,
+			editFieldOption{Field: editFieldEventSignature, Label: editFieldDisplayLabel(editFieldEventSignature)},
+			editFieldOption{Field: editFieldEventTopics, Label: editFieldDisplayLabel(editFieldEventTopics)},
+		)
 	case string(models.MonitorTypeTransaction):
-		labels = append(labels, "方向", "最小金额")
+		options = append(options,
+			editFieldOption{Field: editFieldTxDirection, Label: editFieldDisplayLabel(editFieldTxDirection)},
+			editFieldOption{Field: editFieldTxMinValue, Label: editFieldDisplayLabel(editFieldTxMinValue)},
+		)
 	}
 
-	labels = append(labels, "间隔")
-	return labels
+	options = append(options, editFieldOption{Field: editFieldInterval, Label: editFieldDisplayLabel(editFieldInterval)})
+	return options
+}
+
+func editFieldDisplayLabel(field monitorEditField) string {
+	switch field {
+	case editFieldName:
+		return "名称"
+	case editFieldChain:
+		return "链"
+	case editFieldTargetAddress:
+		return "目标地址"
+	case editFieldPresetArg:
+		return "预设参数"
+	case editFieldCondition:
+		return "条件"
+	case editFieldThreshold:
+		return "阈值"
+	case editFieldInterval:
+		return "间隔"
+	case editFieldMethod:
+		return "方法"
+	case editFieldMethodParams:
+		return "参数"
+	case editFieldReturnType:
+		return "返回类型"
+	case editFieldQueryPlan:
+		return "查询方案"
+	case editFieldBalanceToken:
+		return "资产"
+	case editFieldEventSignature:
+		return "事件"
+	case editFieldEventTopics:
+		return "topics"
+	case editFieldTxDirection:
+		return "方向"
+	case editFieldTxMinValue:
+		return "最小金额"
+	default:
+		return string(field)
+	}
 }
 
 func editTargetAddressPrompt(config *models.MonitorConfig) string {
@@ -1346,7 +1696,7 @@ func editQueryPlanPrompt(config *models.MonitorConfig) string {
 }
 
 func editBalanceTokenPrompt(config *models.MonitorConfig) string {
-	return fmt.Sprintf("当前资产: %s\n请输入新的代币合约地址；如果要监控原生币余额，请回复 native。", currentBalanceAssetSummary(config))
+	return fmt.Sprintf("当前资产: %s\n请输入新的代币合约地址；如果要监控原生币余额，可点击“原生币”按钮或回复 native。", currentBalanceAssetSummary(config))
 }
 
 func editEventSignaturePrompt(config *models.MonitorConfig, base string) string {
@@ -1358,7 +1708,52 @@ func editEventTopicsPrompt(config *models.MonitorConfig) string {
 }
 
 func editTxDirectionPrompt(config *models.MonitorConfig) string {
-	return fmt.Sprintf("当前方向: %s\n请输入新的交易方向：in / out / both。", zeroIfEmpty(string(config.TxDirection)))
+	return fmt.Sprintf("当前方向: %s\n%s", zeroIfEmpty(string(config.TxDirection)), txDirectionPrompt())
+}
+
+func txDirectionPrompt() string {
+	return "请选择交易方向，可点击按钮或输入：in / out / both。"
+}
+
+func morphoModeLabel(kind ratePresetKind) string {
+	switch kind {
+	case ratePresetMorphoSupply:
+		return "Supply / Earn"
+	default:
+		return "Borrow"
+	}
+}
+
+func conditionButtonLabel(condition models.ThresholdCondition) string {
+	switch condition {
+	case models.ThresholdAbove:
+		return "高于"
+	case models.ThresholdBelow:
+		return "低于"
+	case models.ThresholdChange:
+		return "变化"
+	case models.ThresholdEquals:
+		return "等于"
+	case models.ThresholdNotEquals:
+		return "不等于"
+	case models.ThresholdContains:
+		return "包含"
+	default:
+		return string(condition)
+	}
+}
+
+func txDirectionButtonLabel(direction models.TxDirection) string {
+	switch direction {
+	case models.TxDirectionIn:
+		return "转入"
+	case models.TxDirectionOut:
+		return "转出"
+	case models.TxDirectionBoth:
+		return "双向"
+	default:
+		return string(direction)
+	}
 }
 
 func editTxMinValuePrompt(config *models.MonitorConfig) string {
@@ -1547,10 +1942,7 @@ func formatEditSummary(config *models.MonitorConfig, chain *models.Chain) string
 	if config.ThresholdCondition != "" {
 		lines = append(lines, fmt.Sprintf("条件: %s", monitorConditionSummary(config)))
 	}
-	lines = append(lines,
-		fmt.Sprintf("检查间隔: %d 秒", config.CheckInterval),
-		fmt.Sprintf("详情: /monitor %d", config.ID),
-	)
+	lines = append(lines, fmt.Sprintf("检查间隔: %d 秒", config.CheckInterval))
 
 	return strings.Join(lines, "\n")
 }

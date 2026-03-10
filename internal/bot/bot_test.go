@@ -12,6 +12,7 @@ import (
 	"github.com/c0mm4nd/telealert/internal/storage"
 	"github.com/c0mm4nd/telealert/internal/testutil"
 	"github.com/c0mm4nd/telealert/pkg/contract"
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"go.uber.org/zap"
 )
 
@@ -36,9 +37,14 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"/mymonitors", "/monitor <id>", "/editmonitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/recentalerts [n]", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
+		for _, want := range []string{"通过下方按钮可以进入", "新建监控", "我的监控", "最近告警", "支持链", "系统统计", "编辑", "暂停 / 恢复", "删除", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)", "可随时点击“取消”"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
+			}
+		}
+		for _, unwanted := range []string{"/mymonitors", "/monitor <id>", "/editmonitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/recentalerts [n]", "/newmonitor", "/cancel"} {
+			if strings.Contains(message, unwanted) {
+				t.Fatalf("help output should not include %q: %s", unwanted, message)
 			}
 		}
 	})
@@ -65,7 +71,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 			QueryPlan:       plan,
 			ReturnType:      "uint256",
 		})
-		for _, want := range []string{"当前值参考：", "请输入监控条件：above / below / change / equals / not_equals"} {
+		for _, want := range []string{"当前值参考：", "请选择监控条件，可点击按钮或手动输入：above / below / change / equals / not_equals"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("condition prompt missing %q: %s", want, message)
 			}
@@ -155,10 +161,13 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("recent alerts", func(t *testing.T) {
 		message := bot.handleRecentAlerts(user, "")
-		for _, want := range []string{"🔔 最近告警（最近 3 条）：", "balance alert", "second alert", "test alert", "监控: Vitalik 余额", "监控: AAVE USDC 存款利率", "详情: /monitor " + fmt.Sprint(basicConfig.ID)} {
+		for _, want := range []string{"🔔 最近告警（最近 3 条）：", "balance alert", "second alert", "test alert", "监控: Vitalik 余额", "监控: AAVE USDC 存款利率"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("recent alerts output missing %q: %s", want, message)
 			}
+		}
+		if strings.Contains(message, "详情: /monitor") {
+			t.Fatalf("recent alerts output should not contain slash detail action: %s", message)
 		}
 	})
 
@@ -178,7 +187,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 	t.Run("recent alerts invalid usage", func(t *testing.T) {
 		for _, raw := range []string{"abc", "0", "1 2"} {
 			message := bot.handleRecentAlerts(user, raw)
-			if !strings.Contains(message, "用法：/recentalerts [n]") && !strings.Contains(message, "告警条数必须是正整数") {
+			if !strings.Contains(message, "告警条数格式不正确") && !strings.Contains(message, "告警条数必须是正整数") {
 				t.Fatalf("unexpected recent alerts usage output for %q: %s", raw, message)
 			}
 		}
@@ -186,19 +195,27 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("mymonitors", func(t *testing.T) {
 		message := bot.handleMyMonitors(user)
-		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "编辑: /editmonitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 1 次", "最近错误: 无", "最近错误: rpc timeout example"} {
+		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "当前值:", "上次查询:", "上次触发:", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 1 次", "最近错误: 无", "最近错误: rpc timeout example"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("my monitors output missing %q: %s", want, message)
+			}
+		}
+		for _, unwanted := range []string{"详情: /monitor", "编辑: /editmonitor"} {
+			if strings.Contains(message, unwanted) {
+				t.Fatalf("my monitors output should not contain %q: %s", unwanted, message)
 			}
 		}
 	})
 
 	t.Run("monitor detail", func(t *testing.T) {
 		message := bot.handleMonitorDetail(user, fmt.Sprint(presetConfig.ID))
-		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前资产地址:", "当前值:", "可编辑项:", "已触发: 2 次", "最近错误: 无", "操作: /editmonitor", "最近告警：", "second alert", "test alert"} {
+		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前资产地址:", "当前值:", "可编辑项:", "已触发: 2 次", "最近错误: 无", "最近告警：", "second alert", "test alert"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("monitor detail output missing %q: %s", want, message)
 			}
+		}
+		if strings.Contains(message, "操作: /editmonitor") {
+			t.Fatalf("monitor detail output should not contain slash operations: %s", message)
 		}
 	})
 
@@ -214,7 +231,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 	t.Run("monitor detail invalid usage", func(t *testing.T) {
 		for _, raw := range []string{"", "abc", "-1"} {
 			message := bot.handleMonitorDetail(user, raw)
-			if !strings.Contains(message, "用法：/monitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+			if !strings.Contains(message, "请选择一个有效监控") && !strings.Contains(message, "监控 ID 必须是正整数") {
 				t.Fatalf("unexpected invalid usage output for %q: %s", raw, message)
 			}
 		}
@@ -282,7 +299,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 			if started {
 				t.Fatalf("expected invalid edit usage to not start session for %q", raw)
 			}
-			if !strings.Contains(message, "用法：/editmonitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+			if !strings.Contains(message, "请选择一个有效监控") && !strings.Contains(message, "监控 ID 必须是正整数") {
 				t.Fatalf("unexpected edit usage output for %q: %s", raw, message)
 			}
 		}
@@ -603,7 +620,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("pause monitor invalid usage", func(t *testing.T) {
 		message := bot.handlePauseMonitor(user, "")
-		if !strings.Contains(message, "用法：/pausemonitor <id>") {
+		if !strings.Contains(message, "请选择一个有效监控") {
 			t.Fatalf("unexpected pause usage output: %s", message)
 		}
 	})
@@ -627,7 +644,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("resume monitor invalid usage", func(t *testing.T) {
 		message := bot.handleResumeMonitor(user, "bad")
-		if !strings.Contains(message, "用法：/resumemonitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+		if !strings.Contains(message, "请选择一个有效监控") && !strings.Contains(message, "监控 ID 必须是正整数") {
 			t.Fatalf("unexpected resume usage output: %s", message)
 		}
 	})
@@ -666,10 +683,326 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("delete monitor invalid usage", func(t *testing.T) {
 		message := bot.handleDeleteMonitor(user, "")
-		if !strings.Contains(message, "用法：/deletemonitor <id>") {
+		if !strings.Contains(message, "请选择一个有效监控") {
 			t.Fatalf("unexpected delete usage output: %s", message)
 		}
 	})
+}
+
+func TestWizardInlineCallbacks(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	eth := testutil.LoadChain(t, 1)
+	base := testutil.LoadChain(t, 8453)
+	testutil.SeedChain(t, db, eth)
+	testutil.SeedChain(t, db, base)
+	user := testutil.SeedUser(t, db, 30003)
+
+	bot := &Bot{
+		storage:  db,
+		log:      zap.NewNop(),
+		sessions: make(map[int64]*monitorWizardSession),
+	}
+
+	const chatID int64 = 30003
+
+	t.Run("create wizard monitor type and chain use callbacks", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok || session.Step != stepMonitorType {
+			t.Fatalf("expected monitor type step, got %#v", session)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionMonitorType, "state"))) {
+			t.Fatalf("expected monitor type callback to be handled")
+		}
+		if session.Step != stepChain {
+			t.Fatalf("expected chain step after monitor type callback, got %s", session.Step)
+		}
+		if session.Draft.MonitorType != string(models.MonitorTypeState) {
+			t.Fatalf("expected state monitor type, got %s", session.Draft.MonitorType)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionChain, "8453"))) {
+			t.Fatalf("expected chain callback to be handled")
+		}
+		if session.Step != stepName {
+			t.Fatalf("expected name step after chain callback, got %s", session.Step)
+		}
+		if session.Draft.ChainID != 8453 {
+			t.Fatalf("expected chain id 8453, got %d", session.Draft.ChainID)
+		}
+	})
+
+	t.Run("edit condition uses callbacks", func(t *testing.T) {
+		config := &models.MonitorConfig{
+			UserID:             user.ID,
+			ChainID:            eth.ChainID,
+			MonitorType:        string(models.MonitorTypeBalance),
+			Name:               "Callback Balance",
+			TargetAddress:      "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+			ThresholdCondition: string(models.ThresholdAbove),
+			BalanceThreshold:   "1",
+			CheckInterval:      60,
+			IsActive:           true,
+		}
+		mustCreateMonitorConfig(t, db, config)
+
+		message, started := bot.handleEditMonitor(chatID, user, fmt.Sprint(config.ID))
+		if !started || message != "" {
+			t.Fatalf("expected edit session to start, got started=%v message=%q", started, message)
+		}
+
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok || session.Step != stepEditField {
+			t.Fatalf("expected edit field step, got %#v", session)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionEditField, string(editFieldCondition)))) {
+			t.Fatalf("expected edit field callback to be handled")
+		}
+		if session.Step != stepCondition {
+			t.Fatalf("expected condition step after callback, got %s", session.Step)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionCondition, "not_equals"))) {
+			t.Fatalf("expected condition callback to be handled")
+		}
+		if _, exists := bot.getSession(user.TelegramID); exists {
+			t.Fatalf("expected condition edit session to be cleared")
+		}
+
+		persisted, err := db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load edited callback balance monitor: %v", err)
+		}
+		if persisted == nil || persisted.ThresholdCondition != string(models.ThresholdNotEquals) {
+			t.Fatalf("expected not_equals condition, got %#v", persisted)
+		}
+		if persisted.BalanceThreshold != "" || persisted.ExpectedValue != "" {
+			t.Fatalf("expected threshold values cleared for not_equals, got %#v", persisted)
+		}
+	})
+
+	t.Run("edit tx direction uses callbacks", func(t *testing.T) {
+		config := &models.MonitorConfig{
+			UserID:        user.ID,
+			ChainID:       eth.ChainID,
+			MonitorType:   string(models.MonitorTypeTransaction),
+			Name:          "Callback Tx",
+			TargetAddress: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+			TxDirection:   models.TxDirectionBoth,
+			MinValue:      "0",
+			CheckInterval: 60,
+			IsActive:      true,
+		}
+		mustCreateMonitorConfig(t, db, config)
+
+		message, started := bot.handleEditMonitor(chatID, user, fmt.Sprint(config.ID))
+		if !started || message != "" {
+			t.Fatalf("expected tx edit session to start, got started=%v message=%q", started, message)
+		}
+
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok || session.Step != stepEditField {
+			t.Fatalf("expected tx edit field step, got %#v", session)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionEditField, string(editFieldTxDirection)))) {
+			t.Fatalf("expected tx direction field callback to be handled")
+		}
+		if session.Step != stepTxDirection {
+			t.Fatalf("expected tx direction step, got %s", session.Step)
+		}
+
+		if !bot.handleWizardCallback(newWizardCallback(user.TelegramID, chatID, wizardCallbackData(wizardCallbackActionTxDirection, "out"))) {
+			t.Fatalf("expected tx direction callback to be handled")
+		}
+		if _, exists := bot.getSession(user.TelegramID); exists {
+			t.Fatalf("expected tx direction edit session to be cleared")
+		}
+
+		persisted, err := db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load edited callback tx monitor: %v", err)
+		}
+		if persisted == nil || persisted.TxDirection != models.TxDirectionOut {
+			t.Fatalf("expected tx direction updated to out, got %#v", persisted)
+		}
+	})
+}
+
+func TestCommandInlineButtons(t *testing.T) {
+	t.Run("main menu keyboard exposes command buttons", func(t *testing.T) {
+		got := keyboardCallbackData(mainMenuKeyboard())
+		for _, want := range []string{
+			commandCallbackData("menu", "newmonitor"),
+			commandCallbackData("menu", "mymonitors"),
+			commandCallbackData("menu", "recentalerts"),
+			commandCallbackData("menu", "chains"),
+			commandCallbackData("menu", "stats"),
+			commandCallbackData("menu", "help"),
+		} {
+			if !got[want] {
+				t.Fatalf("main menu keyboard missing %q", want)
+			}
+		}
+	})
+
+	t.Run("monitor detail keyboard exposes monitor actions", func(t *testing.T) {
+		active := monitorDetailKeyboard(&models.MonitorConfig{ID: 11, IsActive: true})
+		activeData := keyboardCallbackData(active)
+		for _, want := range []string{
+			commandCallbackData("monitor", "view", "11"),
+			commandCallbackData("monitor", "edit", "11"),
+			commandCallbackData("monitor", "pause", "11"),
+			commandCallbackData("monitor", "delete", "11"),
+		} {
+			if !activeData[want] {
+				t.Fatalf("active monitor keyboard missing %q", want)
+			}
+		}
+
+		inactive := monitorDetailKeyboard(&models.MonitorConfig{ID: 12, IsActive: false})
+		inactiveData := keyboardCallbackData(inactive)
+		if !inactiveData[commandCallbackData("monitor", "resume", "12")] {
+			t.Fatalf("inactive monitor keyboard missing resume action")
+		}
+	})
+
+	t.Run("active wizard session appends cancel button", func(t *testing.T) {
+		bot := &Bot{
+			log:      zap.NewNop(),
+			sessions: make(map[int64]*monitorWizardSession),
+		}
+		bot.setSession(50005, &monitorWizardSession{
+			TelegramID: 50005,
+			ChatID:     50005,
+			Step:       stepName,
+		})
+
+		markup, ok := bot.normalizeReplyMarkup(50005, mainMenuKeyboard()).(tgbotapi.InlineKeyboardMarkup)
+		if !ok {
+			t.Fatalf("expected inline keyboard markup after normalization")
+		}
+		if !keyboardCallbackData(markup)[commandCallbackData("menu", "cancel")] {
+			t.Fatalf("normalized markup should include cancel button")
+		}
+	})
+}
+
+func TestCommandCallbacks(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	eth := testutil.LoadChain(t, 1)
+	testutil.SeedChain(t, db, eth)
+	user := testutil.SeedUser(t, db, 40004)
+
+	bot := &Bot{
+		storage:  db,
+		log:      zap.NewNop(),
+		sessions: make(map[int64]*monitorWizardSession),
+	}
+
+	config := &models.MonitorConfig{
+		UserID:        user.ID,
+		ChainID:       eth.ChainID,
+		MonitorType:   string(models.MonitorTypeTransaction),
+		Name:          "Command Callback Monitor",
+		TargetAddress: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+		TxDirection:   models.TxDirectionBoth,
+		MinValue:      "0",
+		CheckInterval: 60,
+		IsActive:      true,
+	}
+	mustCreateMonitorConfig(t, db, config)
+
+	const chatID int64 = 40004
+
+	t.Run("menu newmonitor starts wizard", func(t *testing.T) {
+		bot.handleCallbackQuery(newWizardCallback(user.TelegramID, chatID, commandCallbackData("menu", "newmonitor")))
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok || session.Step != stepMonitorType {
+			t.Fatalf("expected create wizard session, got %#v", session)
+		}
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("monitor edit starts edit wizard", func(t *testing.T) {
+		bot.handleCallbackQuery(newWizardCallback(user.TelegramID, chatID, commandCallbackData("monitor", "edit", fmt.Sprint(config.ID))))
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok || session.Step != stepEditField {
+			t.Fatalf("expected edit wizard session, got %#v", session)
+		}
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("pause and resume callbacks mutate monitor", func(t *testing.T) {
+		bot.handleCallbackQuery(newWizardCallback(user.TelegramID, chatID, commandCallbackData("monitor", "pause", fmt.Sprint(config.ID))))
+		persisted, err := db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load paused monitor: %v", err)
+		}
+		if persisted == nil || persisted.IsActive {
+			t.Fatalf("expected monitor paused, got %#v", persisted)
+		}
+
+		bot.handleCallbackQuery(newWizardCallback(user.TelegramID, chatID, commandCallbackData("monitor", "resume", fmt.Sprint(config.ID))))
+		persisted, err = db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load resumed monitor: %v", err)
+		}
+		if persisted == nil || !persisted.IsActive {
+			t.Fatalf("expected monitor resumed, got %#v", persisted)
+		}
+	})
+
+	t.Run("delete confirm callback removes monitor", func(t *testing.T) {
+		deleteConfig := &models.MonitorConfig{
+			UserID:        user.ID,
+			ChainID:       eth.ChainID,
+			MonitorType:   string(models.MonitorTypeBalance),
+			Name:          "Delete Me",
+			TargetAddress: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+			CheckInterval: 60,
+			IsActive:      true,
+		}
+		mustCreateMonitorConfig(t, db, deleteConfig)
+
+		bot.handleCallbackQuery(newWizardCallback(user.TelegramID, chatID, commandCallbackData("monitor", "delete_confirm", fmt.Sprint(deleteConfig.ID))))
+		persisted, err := db.GetMonitorConfig(deleteConfig.ID)
+		if err != nil {
+			t.Fatalf("load deleted monitor: %v", err)
+		}
+		if persisted != nil {
+			t.Fatalf("expected monitor deleted, got %#v", persisted)
+		}
+	})
+}
+
+func newWizardCallback(userID int64, chatID int64, data string) *tgbotapi.CallbackQuery {
+	return &tgbotapi.CallbackQuery{
+		ID:   fmt.Sprintf("cb-%d-%s", userID, data),
+		From: &tgbotapi.User{ID: userID},
+		Message: &tgbotapi.Message{
+			Chat: &tgbotapi.Chat{
+				ID:   chatID,
+				Type: "private",
+			},
+		},
+		Data: data,
+	}
+}
+
+func keyboardCallbackData(markup tgbotapi.InlineKeyboardMarkup) map[string]bool {
+	got := make(map[string]bool)
+	for _, row := range markup.InlineKeyboard {
+		for _, button := range row {
+			if button.CallbackData != nil {
+				got[*button.CallbackData] = true
+			}
+		}
+	}
+	return got
 }
 
 func mustCreateMonitorConfig(t *testing.T, db *storage.DB, config *models.MonitorConfig) {
