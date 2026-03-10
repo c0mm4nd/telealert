@@ -91,6 +91,12 @@ func formatStateAlert(alert *models.Alert, config *models.MonitorConfig, chain *
 		}
 	} else if config.MethodSignature != "" {
 		msg.WriteString(fmt.Sprintf("方法: %s\n", config.MethodSignature))
+		if config.MethodFrom != "" {
+			msg.WriteString(fmt.Sprintf("调用地址: %s\n", utils.ShortenAddress(config.MethodFrom)))
+		}
+		if config.MethodValue != "" {
+			msg.WriteString(fmt.Sprintf("调用金额: %s Wei\n", config.MethodValue))
+		}
 		if config.ReturnType != "" {
 			msg.WriteString(fmt.Sprintf("返回类型: %s\n", config.ReturnType))
 		}

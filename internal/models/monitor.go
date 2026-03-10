@@ -60,6 +60,8 @@ type MonitorConfig struct {
 	MethodSignature string        `json:"method_signature,omitempty"` // e.g., "totalSupply()", "balanceOf(address)"
 	MethodABI       string        `json:"method_abi,omitempty"`       // JSON ABI for the method
 	MethodParams    []interface{} `json:"method_params,omitempty"`    // Parameters for the method call
+	MethodFrom      string        `json:"method_from,omitempty"`      // Optional msg.sender used for eth_call simulation
+	MethodValue     string        `json:"method_value,omitempty"`     // Optional msg.value in wei used for eth_call simulation
 	QueryPlan       string        `json:"query_plan,omitempty"`       // JSON-encoded multi-step query plan
 	ReturnType      string        `json:"return_type,omitempty"`      // Return type: uint256, string, bool, address, etc.
 	LastValue       string        `json:"last_value,omitempty"`       // Last queried return value

@@ -18,9 +18,9 @@ func (db *DB) CreateMonitorConfig(config *models.MonitorConfig) error {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			method_signature, method_abi, method_params, method_from, method_value, query_plan, return_type, last_value, expected_value,
 			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	result, err := db.conn.Exec(query,
@@ -40,6 +40,8 @@ func (db *DB) CreateMonitorConfig(config *models.MonitorConfig) error {
 		config.MethodSignature,
 		config.MethodABI,
 		methodParamsJSON,
+		config.MethodFrom,
+		config.MethodValue,
 		config.QueryPlan,
 		config.ReturnType,
 		config.LastValue,
@@ -72,7 +74,7 @@ func (db *DB) GetMonitorConfig(id int64) (*models.MonitorConfig, error) {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			method_signature, method_abi, method_params, method_from, method_value, query_plan, return_type, last_value, expected_value,
 			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE id = ?
@@ -100,6 +102,8 @@ func (db *DB) GetMonitorConfig(id int64) (*models.MonitorConfig, error) {
 		&config.MethodSignature,
 		&config.MethodABI,
 		&methodParamsJSON,
+		&config.MethodFrom,
+		&config.MethodValue,
 		&config.QueryPlan,
 		&config.ReturnType,
 		&config.LastValue,
@@ -145,7 +149,7 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			method_signature, method_abi, method_params, method_from, method_value, query_plan, return_type, last_value, expected_value,
 			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE is_active = 1
@@ -182,6 +186,8 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 			&config.MethodSignature,
 			&config.MethodABI,
 			&methodParamsJSON,
+			&config.MethodFrom,
+			&config.MethodValue,
 			&config.QueryPlan,
 			&config.ReturnType,
 			&config.LastValue,
@@ -227,7 +233,7 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			method_signature, method_abi, method_params, method_from, method_value, query_plan, return_type, last_value, expected_value,
 			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE user_id = ?
@@ -264,6 +270,8 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 			&config.MethodSignature,
 			&config.MethodABI,
 			&methodParamsJSON,
+			&config.MethodFrom,
+			&config.MethodValue,
 			&config.QueryPlan,
 			&config.ReturnType,
 			&config.LastValue,
@@ -314,7 +322,7 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 			event_signature = ?, event_topics = ?,
 			token_address = ?, balance_threshold = ?, threshold_condition = ?, last_balance = ?,
 			tx_direction = ?, min_value = ?,
-			method_signature = ?, method_abi = ?, method_params = ?, query_plan = ?, return_type = ?, last_value = ?, expected_value = ?,
+			method_signature = ?, method_abi = ?, method_params = ?, method_from = ?, method_value = ?, query_plan = ?, return_type = ?, last_value = ?, expected_value = ?,
 			check_interval = ?, last_checked_block = ?, query_count = ?, last_query_at = ?, last_error = ?, is_active = ?
 		WHERE id = ?
 	`
@@ -334,6 +342,8 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 		config.MethodSignature,
 		config.MethodABI,
 		methodParamsJSON,
+		config.MethodFrom,
+		config.MethodValue,
 		config.QueryPlan,
 		config.ReturnType,
 		config.LastValue,

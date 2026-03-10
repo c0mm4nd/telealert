@@ -55,6 +55,9 @@ TELEGRAM_BOT_TOKEN=your_bot_token_here
 # Optional: RPC API Keys for better rate limits
 ALCHEMY_API_KEY=your_alchemy_key
 INFURA_API_KEY=your_infura_key
+
+# Optional: auto-complete verified read-only method ABI from Etherscan V2
+ETHERSCAN_API_KEY=your_etherscan_api_key
 ```
 
 ### 应用配置

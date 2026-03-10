@@ -242,6 +242,8 @@ func rebuildDEXPresetConfig(config *models.MonitorConfig, kind dexPresetKind, in
 	config.MethodSignature = dexPresetMethodSignature(kind)
 	config.MethodABI = ""
 	config.MethodParams = nil
+	config.MethodFrom = ""
+	config.MethodValue = ""
 	config.QueryPlan = queryPlan
 	config.ReturnType = returnType
 	return nil

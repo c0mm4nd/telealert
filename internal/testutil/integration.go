@@ -38,6 +38,7 @@ func NewTestDB(t *testing.T) *storage.DB {
 		"004_add_query_plan.sql",
 		"005_add_monitor_query_count.sql",
 		"006_add_monitor_runtime_fields.sql",
+		"007_add_state_call_context.sql",
 	} {
 		path := filepath.Join(RepoRoot(t), "migrations", name)
 		content, err := os.ReadFile(path)

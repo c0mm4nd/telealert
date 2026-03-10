@@ -20,8 +20,11 @@ import (
 const (
 	ethereumChainID        = int64(1)
 	usdcMainnetAddress     = "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+	wethMainnetAddress     = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 	vitalikMainnetAddress  = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
 	transferEventSignature = "Transfer(address,address,uint256)"
+	wethApproveABI         = `[{"name":"approve","type":"function","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"amount","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]}]`
+	usdcPauseABI           = `[{"name":"pause","type":"function","stateMutability":"nonpayable","inputs":[],"outputs":[]}]`
 )
 
 func TestStateMonitorCheck_RealRPC(t *testing.T) {
@@ -62,6 +65,81 @@ func TestStateMonitorCheck_RealRPC(t *testing.T) {
 	}
 	if queue.Len() == 0 {
 		t.Fatal("expected state monitor to enqueue an alert")
+	}
+	assertRuntimeState(t, db, config, 1, "")
+}
+
+func TestStateMonitorCheck_SimulatedWriteMethod_RealRPC(t *testing.T) {
+	db, client, chainInfo, queue, user := newMonitorDeps(t)
+
+	config := &models.MonitorConfig{
+		UserID:             user.ID,
+		ChainID:            chainInfo.ChainID,
+		MonitorType:        string(models.MonitorTypeState),
+		Name:               "simulated write monitor",
+		TargetAddress:      wethMainnetAddress,
+		MethodSignature:    "approve(address,uint256)",
+		MethodABI:          wethApproveABI,
+		MethodParams:       []interface{}{"0x111111125421ca6dc452d289314280a0f8842a65", "1"},
+		MethodFrom:         "0x000000000000000000000000000000000000dEaD",
+		MethodValue:        "0",
+		ReturnType:         "bool",
+		ThresholdCondition: string(models.ThresholdEquals),
+		ExpectedValue:      "true",
+		CheckInterval:      60,
+		IsActive:           true,
+	}
+	mustCreateConfig(t, db, config)
+
+	monitor := NewStateMonitor(config, client, chainInfo, queue, db, zap.NewNop())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := monitor.check(ctx); err != nil {
+		t.Fatalf("simulated write monitor check failed: %v", err)
+	}
+	if config.LastValue != "true" {
+		t.Fatalf("expected simulated write result true, got %s", config.LastValue)
+	}
+	if queue.Len() == 0 {
+		t.Fatal("expected simulated write monitor to enqueue an alert")
+	}
+	assertRuntimeState(t, db, config, 1, "")
+}
+
+func TestStateMonitorCheck_SimulatedWriteMethodWithoutOutputs_RealRPC(t *testing.T) {
+	db, client, chainInfo, queue, user := newMonitorDeps(t)
+
+	config := &models.MonitorConfig{
+		UserID:             user.ID,
+		ChainID:            chainInfo.ChainID,
+		MonitorType:        string(models.MonitorTypeState),
+		Name:               "simulated write no outputs monitor",
+		TargetAddress:      usdcMainnetAddress,
+		MethodSignature:    "pause()",
+		MethodABI:          usdcPauseABI,
+		MethodFrom:         "0x000000000000000000000000000000000000dEaD",
+		MethodValue:        "0",
+		ReturnType:         "bool",
+		ThresholdCondition: string(models.ThresholdEquals),
+		ExpectedValue:      "false",
+		CheckInterval:      60,
+		IsActive:           true,
+	}
+	mustCreateConfig(t, db, config)
+
+	monitor := NewStateMonitor(config, client, chainInfo, queue, db, zap.NewNop())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := monitor.check(ctx); err != nil {
+		t.Fatalf("simulated write no-output monitor check failed: %v", err)
+	}
+	if config.LastValue != "false" {
+		t.Fatalf("expected simulated write result false, got %s", config.LastValue)
+	}
+	if queue.Len() == 0 {
+		t.Fatal("expected simulated write no-output monitor to enqueue an alert")
 	}
 	assertRuntimeState(t, db, config, 1, "")
 }

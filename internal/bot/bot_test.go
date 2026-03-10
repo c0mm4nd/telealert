@@ -2,6 +2,8 @@ package bot
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -1134,6 +1136,149 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 			t.Fatalf("expected rebuilt DEX query plan to remain a v3 price preset, got %s", persisted.QueryPlan)
 		}
 	})
+}
+
+func TestWizardAutoCompletesABIFromEtherscan(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	eth := testutil.LoadChain(t, 1)
+	testutil.SeedChain(t, db, eth)
+	user := testutil.SeedUser(t, db, 50005)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{
+			"status": "1",
+			"message": "OK",
+			"result": [{
+				"ABI": "[{\"type\":\"function\",\"name\":\"slot0\",\"stateMutability\":\"view\",\"inputs\":[],\"outputs\":[{\"name\":\"sqrtPriceX96\",\"type\":\"uint160\"},{\"name\":\"tick\",\"type\":\"int24\"},{\"name\":\"observationIndex\",\"type\":\"uint16\"}]}]",
+				"Proxy": "0",
+				"Implementation": ""
+			}]
+		}`)
+	}))
+	defer server.Close()
+
+	t.Setenv("ETHERSCAN_API_KEY", "test-key")
+	t.Setenv("ETHERSCAN_API_URL", server.URL)
+
+	bot := &Bot{
+		storage:  db,
+		log:      zap.NewNop(),
+		sessions: make(map[int64]*monitorWizardSession),
+	}
+
+	const chatID int64 = 50005
+	bot.startMonitorWizard(chatID, user)
+	session, ok := bot.getSession(user.TelegramID)
+	if !ok {
+		t.Fatal("expected wizard session")
+	}
+
+	for _, input := range []string{
+		"state",
+		"1",
+		"skip",
+		"0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
+		"slot0()",
+		"[]",
+		"skip",
+		"skip",
+		"string",
+		"not_equals",
+		"60",
+	} {
+		if err := bot.advanceWizard(session, input); err != nil {
+			t.Fatalf("advance wizard with %q: %v", input, err)
+		}
+	}
+
+	configs, err := db.GetUserMonitorConfigs(user.ID)
+	if err != nil {
+		t.Fatalf("load saved configs: %v", err)
+	}
+	if len(configs) != 1 {
+		t.Fatalf("expected 1 saved config, got %d", len(configs))
+	}
+
+	config := configs[0]
+	if !strings.Contains(config.MethodABI, `"name":"slot0"`) {
+		t.Fatalf("expected Etherscan-derived ABI to be saved, got %s", config.MethodABI)
+	}
+	if config.ReturnType != "(uint160,int24,uint16)" {
+		t.Fatalf("expected inferred tuple return type, got %s", config.ReturnType)
+	}
+}
+
+func TestWizardAutoCompletesWriteMethodABIFromEtherscan(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	eth := testutil.LoadChain(t, 1)
+	testutil.SeedChain(t, db, eth)
+	user := testutil.SeedUser(t, db, 50006)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{
+			"status": "1",
+			"message": "OK",
+			"result": [{
+				"ABI": "[{\"type\":\"function\",\"name\":\"approve\",\"stateMutability\":\"nonpayable\",\"inputs\":[{\"name\":\"spender\",\"type\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\"}]}]",
+				"Proxy": "0",
+				"Implementation": ""
+			}]
+		}`)
+	}))
+	defer server.Close()
+
+	t.Setenv("ETHERSCAN_API_KEY", "test-key")
+	t.Setenv("ETHERSCAN_API_URL", server.URL)
+
+	bot := &Bot{
+		storage:  db,
+		log:      zap.NewNop(),
+		sessions: make(map[int64]*monitorWizardSession),
+	}
+
+	const chatID int64 = 50006
+	bot.startMonitorWizard(chatID, user)
+	session, ok := bot.getSession(user.TelegramID)
+	if !ok {
+		t.Fatal("expected wizard session")
+	}
+
+	for _, input := range []string{
+		"state",
+		"1",
+		"skip",
+		"0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+		"approve(address,uint256)",
+		"[\"0x111111125421ca6dc452d289314280a0f8842a65\",\"1\"]",
+		"0x000000000000000000000000000000000000dEaD",
+		"0",
+		"bool",
+		"not_equals",
+		"60",
+	} {
+		if err := bot.advanceWizard(session, input); err != nil {
+			t.Fatalf("advance wizard with %q: %v", input, err)
+		}
+	}
+
+	configs, err := db.GetUserMonitorConfigs(user.ID)
+	if err != nil {
+		t.Fatalf("load saved configs: %v", err)
+	}
+	if len(configs) != 1 {
+		t.Fatalf("expected 1 saved config, got %d", len(configs))
+	}
+
+	config := configs[0]
+	if !strings.Contains(config.MethodABI, `"name":"approve"`) {
+		t.Fatalf("expected Etherscan-derived write ABI to be saved, got %s", config.MethodABI)
+	}
+	if config.ReturnType != "bool" {
+		t.Fatalf("expected inferred bool return type, got %s", config.ReturnType)
+	}
+	if config.MethodFrom != "0x000000000000000000000000000000000000dEaD" || config.MethodValue != "0" {
+		t.Fatalf("expected method call context to persist, got from=%q value=%q", config.MethodFrom, config.MethodValue)
+	}
 }
 
 func newWizardCallback(userID int64, chatID int64, data string) *tgbotapi.CallbackQuery {

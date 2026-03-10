@@ -24,6 +24,8 @@ type MethodCall struct {
 	MethodSignature string        // e.g., "balanceOf(address)", "totalSupply()"
 	MethodABI       string        // JSON ABI for the method
 	Params          []interface{} // Parameters for the call
+	FromAddress     string        // Optional msg.sender for eth_call simulation
+	Value           string        // Optional msg.value in wei for eth_call simulation
 	ExpectRevert    bool          // Decode the expected revert payload as a result
 	ExpectedError   string        // Optional custom error name for revert decoding
 }
@@ -62,6 +64,23 @@ func CallReadOnlyMethod(ctx context.Context, client *ethclient.Client, call *Met
 	}
 
 	msg := ethereum.CallMsg{To: &contractAddr, Data: callData}
+	if from := strings.TrimSpace(call.FromAddress); from != "" {
+		if !common.IsHexAddress(from) {
+			return nil, fmt.Errorf("invalid from address: %s", from)
+		}
+		msg.From = common.HexToAddress(from)
+	}
+	if rawValue := strings.TrimSpace(call.Value); rawValue != "" {
+		value, err := parseBigInt(rawValue)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to parse call value")
+		}
+		if value.Sign() < 0 {
+			return nil, fmt.Errorf("call value must be non-negative")
+		}
+		msg.Value = value
+	}
+
 	result, err := client.CallContract(ctx, msg, nil)
 	if err != nil {
 		if call.ExpectRevert {

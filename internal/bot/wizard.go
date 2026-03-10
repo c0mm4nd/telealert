@@ -32,6 +32,8 @@ const (
 	stepProtocolPresetArg monitorWizardStep = "protocol_preset_arg"
 	stepStateQueryPlan    monitorWizardStep = "state_query_plan"
 	stepStateParams       monitorWizardStep = "state_params"
+	stepStateMethodFrom   monitorWizardStep = "state_method_from"
+	stepStateMethodValue  monitorWizardStep = "state_method_value"
 	stepStateReturnType   monitorWizardStep = "state_return_type"
 	stepCondition         monitorWizardStep = "condition"
 	stepThreshold         monitorWizardStep = "threshold"
@@ -62,6 +64,8 @@ const (
 	editFieldInterval       monitorEditField = "interval"
 	editFieldMethod         monitorEditField = "method"
 	editFieldMethodParams   monitorEditField = "method_params"
+	editFieldMethodFrom     monitorEditField = "method_from"
+	editFieldMethodValue    monitorEditField = "method_value"
 	editFieldReturnType     monitorEditField = "return_type"
 	editFieldQueryPlan      monitorEditField = "query_plan"
 	editFieldBalanceToken   monitorEditField = "balance_token"
@@ -489,6 +493,8 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					b.sendMessage(session.ChatID, fmt.Sprintf("切换链后重建 DEX preset 失败：%v", err))
 					return nil
 				}
+			} else if session.Draft.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(session.Draft.QueryPlan) == "" {
+				session.Draft.MethodABI = ""
 			}
 			return b.finishWizard(session)
 		}
@@ -566,6 +572,12 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		case editFieldMethodParams:
 			session.Step = stepStateParams
 			b.sendMessage(session.ChatID, editMethodParamsPrompt(session.Draft))
+		case editFieldMethodFrom:
+			session.Step = stepStateMethodFrom
+			b.sendMessage(session.ChatID, editMethodFromPrompt(session.Draft))
+		case editFieldMethodValue:
+			session.Step = stepStateMethodValue
+			b.sendMessage(session.ChatID, editMethodValuePrompt(session.Draft))
 		case editFieldReturnType:
 			session.Step = stepStateReturnType
 			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
@@ -573,6 +585,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			session.Draft.MethodSignature = ""
 			session.Draft.MethodABI = ""
 			session.Draft.MethodParams = nil
+			clearStateMethodCallContext(session.Draft)
 			session.Step = stepStateQueryPlan
 			b.sendMessage(session.ChatID, editQueryPlanPrompt(session.Draft))
 		case editFieldBalanceToken:
@@ -612,6 +625,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					session.Draft.MethodSignature = dexPresetMethodSignature(dexPresetKind)
 					session.Draft.MethodABI = ""
 					session.Draft.MethodParams = nil
+					clearStateMethodCallContext(session.Draft)
 					session.Draft.QueryPlan = ""
 					session.Draft.ReturnType = ""
 					session.Step = stepProtocolPresetArg
@@ -625,6 +639,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
 					session.Draft.MethodABI = ""
 					session.Draft.MethodParams = nil
+					clearStateMethodCallContext(session.Draft)
 					session.Draft.QueryPlan = ""
 					session.Draft.ReturnType = ""
 
@@ -680,6 +695,8 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					b.sendMessage(session.ChatID, fmt.Sprintf("重建 DEX preset 查询方案失败：%v", err))
 					return nil
 				}
+			} else if session.Draft.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(session.Draft.QueryPlan) == "" {
+				session.Draft.MethodABI = ""
 			}
 			return b.finishWizard(session)
 		}
@@ -717,6 +734,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			session.Draft.MethodSignature = ""
 			session.Draft.MethodABI = ""
 			session.Draft.MethodParams = nil
+			clearStateMethodCallContext(session.Draft)
 			session.Draft.QueryPlan = ""
 			session.Step = stepStateQueryPlan
 			if session.Mode == wizardModeEdit {
@@ -796,6 +814,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 				session.Draft.ReturnType = returnType
 				session.Draft.MethodABI = ""
 				session.Draft.MethodParams = nil
+				clearStateMethodCallContext(session.Draft)
 				if strings.TrimSpace(session.Draft.Name) == "" {
 					session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress)
 				}
@@ -837,6 +856,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		session.Draft.ReturnType = returnType
 		session.Draft.MethodABI = ""
 		session.Draft.MethodParams = nil
+		clearStateMethodCallContext(session.Draft)
 		if strings.TrimSpace(session.Draft.Name) == "" {
 			session.Draft.Name = ratePresetDefaultName(session.PresetKind, targetAddress)
 		}
@@ -859,11 +879,12 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		session.Draft.MethodSignature = ""
 		session.Draft.MethodABI = ""
 		session.Draft.MethodParams = nil
+		clearStateMethodCallContext(session.Draft)
 		session.Step = stepStateReturnType
 		if session.Mode == wizardModeEdit {
 			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
 		} else {
-			b.sendMessage(session.ChatID, "请输入最终结果的返回值类型，例如 uint256、string、bool、address。")
+			b.sendMessage(session.ChatID, "请输入最终结果的返回值类型，例如 uint256、string、bool、address。写方法如无返回值，请填 bool，用于监控模拟执行是否成功。")
 		}
 		return nil
 
@@ -877,11 +898,48 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		if session.Mode == wizardModeEdit && session.EditField == editFieldMethodParams {
 			return b.finishWizard(session)
 		}
+		if session.Mode == wizardModeEdit {
+			session.Step = stepStateReturnType
+			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
+		} else {
+			session.Step = stepStateMethodFrom
+			b.sendMessage(session.ChatID, "可选：请输入 eth_call 使用的 from 地址；不指定请回复 skip。某些写方法依赖 msg.sender。")
+		}
+		return nil
+
+	case stepStateMethodFrom:
+		methodFrom, err := normalizeOptionalMethodFrom(input)
+		if err != nil {
+			b.sendMessage(session.ChatID, err.Error())
+			return nil
+		}
+		session.Draft.MethodFrom = methodFrom
+		if session.Mode == wizardModeEdit && session.EditField == editFieldMethodFrom {
+			return b.finishWizard(session)
+		}
+		session.Step = stepStateMethodValue
+		if session.Mode == wizardModeEdit {
+			b.sendMessage(session.ChatID, editMethodValuePrompt(session.Draft))
+		} else {
+			b.sendMessage(session.ChatID, "可选：请输入 eth_call 使用的 msg.value（Wei）；不指定请回复 skip。")
+		}
+		return nil
+
+	case stepStateMethodValue:
+		methodValue, err := normalizeOptionalMethodValue(input)
+		if err != nil {
+			b.sendMessage(session.ChatID, err.Error())
+			return nil
+		}
+		session.Draft.MethodValue = methodValue
+		if session.Mode == wizardModeEdit && session.EditField == editFieldMethodValue {
+			return b.finishWizard(session)
+		}
 		session.Step = stepStateReturnType
 		if session.Mode == wizardModeEdit {
 			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
 		} else {
-			b.sendMessage(session.ChatID, "请输入返回值类型，例如 uint256、string、bool、address。")
+			b.sendMessage(session.ChatID, "请输入返回值类型，例如 uint256、string、bool、address。写方法如无返回值，请填 bool，用于监控模拟执行是否成功。")
 		}
 		return nil
 
@@ -892,6 +950,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.ReturnType = returnType
+		b.autoCompleteStateMethodABI(session.Draft)
 		if session.Mode == wizardModeEdit {
 			return b.finishWizard(session)
 		}
@@ -1035,11 +1094,9 @@ func (b *Bot) finishWizard(session *monitorWizardSession) error {
 	}
 
 	if config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" {
-		methodABI, err := contract.BuildReadOnlyMethodABI(config.MethodSignature, config.ReturnType)
-		if err != nil {
-			return fmt.Errorf("生成方法 ABI 失败: %w", err)
+		if err := b.ensureStateMethodABI(config); err != nil {
+			return err
 		}
-		config.MethodABI = methodABI
 	}
 
 	if session.Mode == wizardModeEdit {
@@ -1065,6 +1122,92 @@ func (b *Bot) finishWizard(session *monitorWizardSession) error {
 	b.clearSession(session.TelegramID)
 	b.sendMessageWithInlineKeyboard(session.ChatID, formatCreationSummary(config, chain), monitorDetailKeyboard(config))
 	return nil
+}
+
+func (b *Bot) autoCompleteStateMethodABI(config *models.MonitorConfig) {
+	if config == nil || config.MonitorType != string(models.MonitorTypeState) || strings.TrimSpace(config.QueryPlan) != "" {
+		return
+	}
+	if strings.TrimSpace(config.TargetAddress) == "" || strings.TrimSpace(config.MethodSignature) == "" || strings.TrimSpace(config.ReturnType) == "" {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	methodABI, returnType, autoCompleted, err := contract.BuildMethodABIWithAutoComplete(
+		ctx,
+		config.ChainID,
+		config.TargetAddress,
+		config.MethodSignature,
+		config.ReturnType,
+	)
+	if err != nil {
+		b.log.Warn("Failed to prepare state method ABI",
+			zap.Error(err),
+			zap.Int64("chain_id", config.ChainID),
+			zap.String("target", config.TargetAddress),
+			zap.String("method_signature", config.MethodSignature),
+		)
+		return
+	}
+
+	config.MethodABI = methodABI
+	if strings.TrimSpace(returnType) != "" {
+		config.ReturnType = returnType
+	}
+	b.applyStateMethodReturnTypeDefaults(config)
+	if autoCompleted {
+		b.log.Info("Auto-completed method ABI from Etherscan",
+			zap.Int64("chain_id", config.ChainID),
+			zap.String("target", config.TargetAddress),
+			zap.String("method_signature", config.MethodSignature),
+			zap.String("return_type", config.ReturnType),
+		)
+	}
+}
+
+func (b *Bot) ensureStateMethodABI(config *models.MonitorConfig) error {
+	if config == nil || config.MonitorType != string(models.MonitorTypeState) || strings.TrimSpace(config.QueryPlan) != "" {
+		return nil
+	}
+	if strings.TrimSpace(config.MethodABI) != "" {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	methodABI, returnType, _, err := contract.BuildMethodABIWithAutoComplete(
+		ctx,
+		config.ChainID,
+		config.TargetAddress,
+		config.MethodSignature,
+		config.ReturnType,
+	)
+	if err != nil {
+		return fmt.Errorf("生成方法 ABI 失败: %w", err)
+	}
+	config.MethodABI = methodABI
+	if strings.TrimSpace(returnType) != "" {
+		config.ReturnType = returnType
+	}
+	b.applyStateMethodReturnTypeDefaults(config)
+	return nil
+}
+
+func (b *Bot) applyStateMethodReturnTypeDefaults(config *models.MonitorConfig) {
+	if config == nil || strings.TrimSpace(config.MethodABI) == "" || strings.TrimSpace(config.MethodSignature) == "" {
+		return
+	}
+
+	methodInfo, err := contract.DescribeMethod(config.MethodABI, config.MethodSignature)
+	if err != nil {
+		return
+	}
+	if (!methodInfo.ReadOnly || strings.TrimSpace(config.MethodFrom) != "" || strings.TrimSpace(config.MethodValue) != "") && methodInfo.OutputCount == 0 {
+		config.ReturnType = "bool"
+	}
 }
 
 func (b *Bot) formatChainPrompt() string {
@@ -1475,6 +1618,28 @@ func parsePositiveInteger(input string) (string, error) {
 	return trimmed, nil
 }
 
+func normalizeOptionalMethodFrom(input string) (string, error) {
+	if isSkip(input) {
+		return "", nil
+	}
+	address := utils.NormalizeAddress(input)
+	if address == "" {
+		return "", fmt.Errorf("地址格式不正确，请输入有效的 EVM 地址或回复 skip")
+	}
+	return address, nil
+}
+
+func normalizeOptionalMethodValue(input string) (string, error) {
+	if isSkip(input) {
+		return "", nil
+	}
+	value, err := parsePositiveInteger(input)
+	if err != nil {
+		return "", fmt.Errorf("请输入合法的整数 Wei 金额或回复 skip")
+	}
+	return value, nil
+}
+
 func isNumericType(returnType string) bool {
 	returnType = strings.ToLower(strings.TrimSpace(returnType))
 	return strings.HasPrefix(returnType, "uint") || strings.HasPrefix(returnType, "int")
@@ -1496,6 +1661,14 @@ func isSkip(input string) bool {
 	default:
 		return false
 	}
+}
+
+func clearStateMethodCallContext(config *models.MonitorConfig) {
+	if config == nil {
+		return
+	}
+	config.MethodFrom = ""
+	config.MethodValue = ""
 }
 
 func defaultMonitorName(config *models.MonitorConfig, chain *models.Chain) string {
@@ -1542,6 +1715,10 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 		return editFieldMethod, config.MonitorType == string(models.MonitorTypeState)
 	case "params", "参数", "method_params", "方法参数":
 		return editFieldMethodParams, supportsMethodParamsEditing(config)
+	case "from", "method_from", "调用地址", "from地址", "模拟地址":
+		return editFieldMethodFrom, supportsMethodCallContextEditing(config)
+	case "value", "method_value", "调用金额", "msg.value", "模拟金额":
+		return editFieldMethodValue, supportsMethodCallContextEditing(config)
 	case "return", "return_type", "返回", "返回类型":
 		return editFieldReturnType, config.MonitorType == string(models.MonitorTypeState)
 	case "query_plan", "query plan", "查询方案", "高级查询":
@@ -1581,6 +1758,10 @@ func supportsMethodParamsEditing(config *models.MonitorConfig) bool {
 	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != "" && !isStatePresetConfig(config)
 }
 
+func supportsMethodCallContextEditing(config *models.MonitorConfig) bool {
+	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != "" && !isStatePresetConfig(config)
+}
+
 func editFieldPrompt(config *models.MonitorConfig) string {
 	labels := editableFieldLabels(config)
 	lines := []string{
@@ -1610,6 +1791,8 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 			lines = append(lines,
 				fmt.Sprintf("当前方法: %s", zeroIfEmpty(config.MethodSignature)),
 				fmt.Sprintf("当前参数: %s", currentMethodParamsSummary(config)),
+				fmt.Sprintf("当前调用地址: %s", currentMethodFromSummary(config)),
+				fmt.Sprintf("当前调用金额: %s", currentMethodValueSummary(config)),
 			)
 		}
 		lines = append(lines, fmt.Sprintf("当前返回类型: %s", zeroIfEmpty(config.ReturnType)))
@@ -1675,6 +1858,12 @@ func editableFieldOptions(config *models.MonitorConfig) []editFieldOption {
 			editFieldOption{Field: editFieldReturnType, Label: editFieldDisplayLabel(editFieldReturnType)},
 			editFieldOption{Field: editFieldQueryPlan, Label: editFieldDisplayLabel(editFieldQueryPlan)},
 		)
+		if supportsMethodCallContextEditing(config) {
+			options = append(options,
+				editFieldOption{Field: editFieldMethodFrom, Label: editFieldDisplayLabel(editFieldMethodFrom)},
+				editFieldOption{Field: editFieldMethodValue, Label: editFieldDisplayLabel(editFieldMethodValue)},
+			)
+		}
 		if supportsMethodParamsEditing(config) || strings.TrimSpace(config.QueryPlan) == "" {
 			options = append(options, editFieldOption{Field: editFieldMethodParams, Label: editFieldDisplayLabel(editFieldMethodParams)})
 		}
@@ -1724,6 +1913,10 @@ func editFieldDisplayLabel(field monitorEditField) string {
 		return "方法"
 	case editFieldMethodParams:
 		return "参数"
+	case editFieldMethodFrom:
+		return "调用地址"
+	case editFieldMethodValue:
+		return "调用金额"
 	case editFieldReturnType:
 		return "返回类型"
 	case editFieldQueryPlan:
@@ -1806,8 +1999,16 @@ func editMethodParamsPrompt(config *models.MonitorConfig) string {
 	return fmt.Sprintf("当前参数: %s\n请输入新的方法参数 JSON 数组；无参数请回复 []。示例：[42] 或 [\"0xabc...\"]", currentMethodParamsSummary(config))
 }
 
+func editMethodFromPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前调用地址: %s\n请输入 eth_call 使用的 from 地址；不指定请回复 skip。", currentMethodFromSummary(config))
+}
+
+func editMethodValuePrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前调用金额: %s\n请输入 eth_call 使用的 msg.value（Wei）；不指定请回复 skip。", currentMethodValueSummary(config))
+}
+
 func editReturnTypePrompt(config *models.MonitorConfig) string {
-	return fmt.Sprintf("当前返回类型: %s\n请输入新的返回值类型，例如 uint256、string、bool、address。", zeroIfEmpty(config.ReturnType))
+	return fmt.Sprintf("当前返回类型: %s\n请输入新的返回值类型，例如 uint256、string、bool、address。写方法如无返回值，请填 bool，用于监控模拟执行是否成功。", zeroIfEmpty(config.ReturnType))
 }
 
 func editQueryPlanPrompt(config *models.MonitorConfig) string {
@@ -1888,6 +2089,20 @@ func currentMethodParamsSummary(config *models.MonitorConfig) string {
 		return "[]"
 	}
 	return string(data)
+}
+
+func currentMethodFromSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.MethodFrom) == "" {
+		return "未设置"
+	}
+	return config.MethodFrom
+}
+
+func currentMethodValueSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.MethodValue) == "" {
+		return "未设置"
+	}
+	return config.MethodValue + " Wei"
 }
 
 func currentQueryPlanSummary(config *models.MonitorConfig) string {
@@ -2038,6 +2253,12 @@ func formatEditSummary(config *models.MonitorConfig, chain *models.Chain) string
 			lines = append(lines, fmt.Sprintf("查询方案: %s", queryPlanSummaryLabel(config)))
 		} else {
 			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+			if strings.TrimSpace(config.MethodFrom) != "" {
+				lines = append(lines, fmt.Sprintf("调用地址: %s", config.MethodFrom))
+			}
+			if strings.TrimSpace(config.MethodValue) != "" {
+				lines = append(lines, fmt.Sprintf("调用金额: %s Wei", config.MethodValue))
+			}
 		}
 		lines = append(lines, fmt.Sprintf("返回类型: %s", config.ReturnType))
 	case string(models.MonitorTypeBalance):
@@ -2083,6 +2304,12 @@ func formatCreationSummary(config *models.MonitorConfig, chain *models.Chain) st
 			lines = append(lines, fmt.Sprintf("查询方案: %s", queryPlanSummaryLabel(config)))
 		} else {
 			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+			if strings.TrimSpace(config.MethodFrom) != "" {
+				lines = append(lines, fmt.Sprintf("调用地址: %s", config.MethodFrom))
+			}
+			if strings.TrimSpace(config.MethodValue) != "" {
+				lines = append(lines, fmt.Sprintf("调用金额: %s Wei", config.MethodValue))
+			}
 		}
 		lines = append(lines, fmt.Sprintf("返回类型: %s", config.ReturnType))
 	case string(models.MonitorTypeBalance):

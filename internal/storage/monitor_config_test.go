@@ -24,6 +24,8 @@ func TestMonitorConfigPersistsQueryCount(t *testing.T) {
 		TargetAddress:      "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
 		MethodSignature:    "totalSupply()",
 		MethodABI:          "[{\"inputs\":[],\"name\":\"totalSupply\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"}]",
+		MethodFrom:         "0x000000000000000000000000000000000000dEaD",
+		MethodValue:        "123",
 		ReturnType:         "uint256",
 		ThresholdCondition: string(models.ThresholdAbove),
 		BalanceThreshold:   "1",
@@ -51,11 +53,16 @@ func TestMonitorConfigPersistsQueryCount(t *testing.T) {
 	if created.LastError != "rpc timeout example" {
 		t.Fatalf("expected created last error to persist, got %q", created.LastError)
 	}
+	if created.MethodFrom != config.MethodFrom || created.MethodValue != config.MethodValue {
+		t.Fatalf("expected created call context to persist, got from=%q value=%q", created.MethodFrom, created.MethodValue)
+	}
 
 	updatedLastQueryAt := lastQueryAt.Add(15 * time.Minute)
 	config.QueryCount = 9
 	config.LastQueryAt = &updatedLastQueryAt
 	config.LastError = ""
+	config.MethodFrom = ""
+	config.MethodValue = "456"
 	if err := db.UpdateMonitorConfig(config); err != nil {
 		t.Fatalf("update monitor config: %v", err)
 	}
@@ -72,5 +79,8 @@ func TestMonitorConfigPersistsQueryCount(t *testing.T) {
 	}
 	if updated.LastError != "" {
 		t.Fatalf("expected updated last error to be cleared, got %q", updated.LastError)
+	}
+	if updated.MethodFrom != "" || updated.MethodValue != "456" {
+		t.Fatalf("expected updated call context to persist, got from=%q value=%q", updated.MethodFrom, updated.MethodValue)
 	}
 }

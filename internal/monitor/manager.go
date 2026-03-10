@@ -323,20 +323,40 @@ func (m *Manager) PreviewCurrentValue(ctx context.Context, config *models.Monito
 			if strings.TrimSpace(config.MethodSignature) == "" || strings.TrimSpace(config.ReturnType) == "" {
 				return "", fmt.Errorf("state preview requires method_signature and return_type")
 			}
-			methodABI, err = contract.BuildReadOnlyMethodABI(config.MethodSignature, config.ReturnType)
+			methodABI, _, _, err = contract.BuildMethodABIWithAutoComplete(
+				ctx,
+				config.ChainID,
+				config.TargetAddress,
+				config.MethodSignature,
+				config.ReturnType,
+			)
 			if err != nil {
 				return "", fmt.Errorf("build method abi: %w", err)
 			}
 		}
+
+		methodInfo, err := contract.DescribeMethod(methodABI, config.MethodSignature)
+		if err != nil {
+			return "", fmt.Errorf("describe method: %w", err)
+		}
+		config.ReturnType = applyStateMethodReturnTypeDefaults(config, methodInfo, config.ReturnType)
 
 		result, err := contract.CallReadOnlyMethod(ctx, client.Client(), &contract.MethodCall{
 			ContractAddress: config.TargetAddress,
 			MethodSignature: config.MethodSignature,
 			MethodABI:       methodABI,
 			Params:          config.MethodParams,
+			FromAddress:     config.MethodFrom,
+			Value:           config.MethodValue,
 		})
 		if err != nil {
-			return "", fmt.Errorf("call read-only method: %w", err)
+			if stateMethodUsesSimulationStatus(config, methodInfo, config.ReturnType) {
+				return simulatedWriteStatusResult(false).StringValue, nil
+			}
+			return "", fmt.Errorf("call simulated method: %w", err)
+		}
+		if stateMethodUsesSimulationStatus(config, methodInfo, config.ReturnType) && methodInfo.OutputCount == 0 {
+			return simulatedWriteStatusResult(true).StringValue, nil
 		}
 		return result.StringValue, nil
 	}

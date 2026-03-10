@@ -167,7 +167,7 @@ TeleAlert 是一个强大的区块链监控告警系统。
 
 您可以监控：
 📊 合约事件 - 监听智能合约发出的事件
-📈 合约状态 - 调用任意只读方法监控返回值
+📈 合约状态 - 调用任意方法监控返回值，写方法使用本地模拟不上链
 💸 交易活动 - 监控地址的交易
 
 使用下方按钮继续。
@@ -193,6 +193,8 @@ func (b *Bot) handleHelp() string {
 - 删除
 
 支持创建：状态 / 余额 / 事件 / 交易 监控。
+
+如已配置 ETHERSCAN_API_KEY，状态监控会优先尝试从 Etherscan 自动补全方法 ABI。写方法会通过 eth_call 本地模拟，不会上链；无返回值时可使用 bool 监控模拟是否成功，也可额外设置 from 地址和 msg.value。
 
 利率 preset 用法：
 1. 点击“新建监控”
@@ -536,6 +538,12 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 			lines = append(lines, fmt.Sprintf("查询方案: %s", config.QueryPlanSummaryLabel()))
 		} else {
 			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+			if strings.TrimSpace(config.MethodFrom) != "" {
+				lines = append(lines, fmt.Sprintf("调用地址: %s", config.MethodFrom))
+			}
+			if strings.TrimSpace(config.MethodValue) != "" {
+				lines = append(lines, fmt.Sprintf("调用金额: %s Wei", config.MethodValue))
+			}
 		}
 		if presetKind, ok := detectRatePresetKind(config); ok {
 			if presetArg, ok := extractRatePresetArg(config); ok {
@@ -780,6 +788,12 @@ func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[in
 			lines = append(lines, fmt.Sprintf("查询方案: %s", config.QueryPlanSummaryLabel()))
 		} else {
 			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+			if strings.TrimSpace(config.MethodFrom) != "" {
+				lines = append(lines, fmt.Sprintf("调用地址: %s", utils.ShortenAddress(config.MethodFrom)))
+			}
+			if strings.TrimSpace(config.MethodValue) != "" {
+				lines = append(lines, fmt.Sprintf("调用金额: %s Wei", config.MethodValue))
+			}
 		}
 	case string(models.MonitorTypeBalance):
 		if config.TokenAddress == "" {

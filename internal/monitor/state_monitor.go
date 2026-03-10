@@ -14,7 +14,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// StateMonitor monitors contract state by calling read-only methods
+// StateMonitor monitors contract state by calling contract methods via eth_call.
 type StateMonitor struct {
 	config     *models.MonitorConfig
 	client     *chain.Client
@@ -170,12 +170,50 @@ func (m *StateMonitor) executeQuery(ctx context.Context) (*contract.CallResult, 
 		return contract.ExecuteQueryPlan(ctx, m.client.Client(), m.config.TargetAddress, m.config.QueryPlan)
 	}
 
-	return contract.CallReadOnlyMethod(ctx, m.client.Client(), &contract.MethodCall{
+	methodABI := strings.TrimSpace(m.config.MethodABI)
+	if methodABI == "" {
+		var err error
+		methodABI, resolvedReturnType, _, err := contract.BuildMethodABIWithAutoComplete(
+			ctx,
+			m.config.ChainID,
+			m.config.TargetAddress,
+			m.config.MethodSignature,
+			m.config.ReturnType,
+		)
+		if err != nil {
+			return nil, err
+		}
+		m.config.MethodABI = methodABI
+		if strings.TrimSpace(resolvedReturnType) != "" {
+			m.config.ReturnType = resolvedReturnType
+		}
+	}
+
+	methodInfo, err := contract.DescribeMethod(methodABI, m.config.MethodSignature)
+	if err != nil {
+		return nil, err
+	}
+	m.config.ReturnType = applyStateMethodReturnTypeDefaults(m.config, methodInfo, m.config.ReturnType)
+
+	result, err := contract.CallReadOnlyMethod(ctx, m.client.Client(), &contract.MethodCall{
 		ContractAddress: m.config.TargetAddress,
 		MethodSignature: m.config.MethodSignature,
-		MethodABI:       m.config.MethodABI,
+		MethodABI:       methodABI,
 		Params:          m.config.MethodParams,
+		FromAddress:     m.config.MethodFrom,
+		Value:           m.config.MethodValue,
 	})
+	if err != nil {
+		if stateMethodUsesSimulationStatus(m.config, methodInfo, m.config.ReturnType) {
+			return simulatedWriteStatusResult(false), nil
+		}
+		return nil, err
+	}
+	if stateMethodUsesSimulationStatus(m.config, methodInfo, m.config.ReturnType) && methodInfo.OutputCount == 0 {
+		return simulatedWriteStatusResult(true), nil
+	}
+
+	return result, nil
 }
 
 func (m *StateMonitor) comparisonTarget() string {

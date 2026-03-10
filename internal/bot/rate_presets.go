@@ -232,6 +232,8 @@ func rebuildRatePresetConfig(config *models.MonitorConfig, kind ratePresetKind, 
 	config.MethodSignature = ratePresetMethodSignature(kind)
 	config.MethodABI = ""
 	config.MethodParams = nil
+	config.MethodFrom = ""
+	config.MethodValue = ""
 	config.ReturnType = "uint256"
 
 	if isMorphoPresetKind(kind) {
