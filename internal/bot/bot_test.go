@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	chainMgr := testutil.NewRealChainManager(t, eth)
 	monitorMgr := monitor.NewManager(db, chainMgr, alert.NewQueue(128), zap.NewNop())
+	t.Cleanup(monitorMgr.Stop)
+
 	bot := &Bot{
 		storage:    db,
 		monitorMgr: monitorMgr,
@@ -33,7 +36,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"/mymonitors", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
+		for _, want := range []string{"/mymonitors", "/monitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
 			}
@@ -122,10 +125,19 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create alert: %v", err)
 	}
+	if err := db.CreateAlert(&models.Alert{
+		MonitorConfigID: presetConfig.ID,
+		AlertType:       "state",
+		Title:           "second alert",
+		Message:         "second alert body",
+		BlockNumber:     2,
+	}); err != nil {
+		t.Fatalf("create second alert: %v", err)
+	}
 
 	t.Run("stats", func(t *testing.T) {
 		message := bot.handleStats()
-		for _, want := range []string{"用户数: 1", "配置监控数: 2", "累计告警数: 1", "支持链数: 2"} {
+		for _, want := range []string{"用户数: 1", "配置监控数: 2", "累计告警数: 2", "支持链数: 2"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("stats output missing %q: %s", want, message)
 			}
@@ -134,10 +146,140 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("mymonitors", func(t *testing.T) {
 		message := bot.handleMyMonitors(user)
-		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "当前值:", "上次查询:", "上次触发:", "上次触发: 从未", "已查询: 7 次", "已触发: 1 次", "已查询: 3 次", "已触发: 0 次", "最近错误: 无", "最近错误: rpc timeout example"} {
+		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "上次触发: 从未", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 0 次", "最近错误: 无", "最近错误: rpc timeout example"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("my monitors output missing %q: %s", want, message)
 			}
+		}
+	})
+
+	t.Run("monitor detail", func(t *testing.T) {
+		message := bot.handleMonitorDetail(user, fmt.Sprint(presetConfig.ID))
+		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前值:", "已触发: 2 次", "最近错误: 无", "操作: /pausemonitor", "最近告警：", "second alert", "test alert"} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("monitor detail output missing %q: %s", want, message)
+			}
+		}
+	})
+
+	t.Run("monitor detail with error and no alerts", func(t *testing.T) {
+		message := bot.handleMonitorDetail(user, fmt.Sprint(basicConfig.ID))
+		for _, want := range []string{"Vitalik 余额", "最近错误: rpc timeout example", "最近告警：", "暂无"} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("monitor detail error output missing %q: %s", want, message)
+			}
+		}
+	})
+
+	t.Run("monitor detail invalid usage", func(t *testing.T) {
+		for _, raw := range []string{"", "abc", "-1"} {
+			message := bot.handleMonitorDetail(user, raw)
+			if !strings.Contains(message, "用法：/monitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+				t.Fatalf("unexpected invalid usage output for %q: %s", raw, message)
+			}
+		}
+	})
+
+	lifecycleConfig := &models.MonitorConfig{
+		UserID:             user.ID,
+		ChainID:            eth.ChainID,
+		MonitorType:        string(models.MonitorTypeState),
+		Name:               "Lifecycle Monitor",
+		TargetAddress:      "0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e",
+		MethodSignature:    "AAVE deposit APR",
+		QueryPlan:          aaveDepositPlan,
+		ReturnType:         "uint256",
+		ThresholdCondition: string(models.ThresholdAbove),
+		BalanceThreshold:   "1",
+		CheckInterval:      60,
+		IsActive:           true,
+	}
+	mustCreateMonitorConfig(t, db, lifecycleConfig)
+
+	t.Run("pause monitor", func(t *testing.T) {
+		message := bot.handlePauseMonitor(user, fmt.Sprint(lifecycleConfig.ID))
+		if !strings.Contains(message, fmt.Sprintf("已暂停监控 #%d", lifecycleConfig.ID)) {
+			t.Fatalf("pause output mismatch: %s", message)
+		}
+		persisted, err := db.GetMonitorConfig(lifecycleConfig.ID)
+		if err != nil {
+			t.Fatalf("load paused monitor: %v", err)
+		}
+		if persisted == nil || persisted.IsActive {
+			t.Fatalf("expected paused monitor to be inactive: %#v", persisted)
+		}
+		if _, exists := monitorMgr.GetMonitor(lifecycleConfig.ID); exists {
+			t.Fatalf("expected paused monitor %d to be absent from manager", lifecycleConfig.ID)
+		}
+	})
+
+	t.Run("pause monitor invalid usage", func(t *testing.T) {
+		message := bot.handlePauseMonitor(user, "")
+		if !strings.Contains(message, "用法：/pausemonitor <id>") {
+			t.Fatalf("unexpected pause usage output: %s", message)
+		}
+	})
+
+	t.Run("resume monitor", func(t *testing.T) {
+		message := bot.handleResumeMonitor(user, fmt.Sprint(lifecycleConfig.ID))
+		if !strings.Contains(message, fmt.Sprintf("已恢复监控 #%d", lifecycleConfig.ID)) {
+			t.Fatalf("resume output mismatch: %s", message)
+		}
+		persisted, err := db.GetMonitorConfig(lifecycleConfig.ID)
+		if err != nil {
+			t.Fatalf("load resumed monitor: %v", err)
+		}
+		if persisted == nil || !persisted.IsActive {
+			t.Fatalf("expected resumed monitor to be active: %#v", persisted)
+		}
+		if _, exists := monitorMgr.GetMonitor(lifecycleConfig.ID); !exists {
+			t.Fatalf("expected resumed monitor %d to exist in manager", lifecycleConfig.ID)
+		}
+	})
+
+	t.Run("resume monitor invalid usage", func(t *testing.T) {
+		message := bot.handleResumeMonitor(user, "bad")
+		if !strings.Contains(message, "用法：/resumemonitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+			t.Fatalf("unexpected resume usage output: %s", message)
+		}
+	})
+
+	if err := db.CreateAlert(&models.Alert{
+		MonitorConfigID: lifecycleConfig.ID,
+		AlertType:       "state",
+		Title:           "lifecycle alert",
+		Message:         "lifecycle alert body",
+		BlockNumber:     3,
+	}); err != nil {
+		t.Fatalf("create lifecycle alert: %v", err)
+	}
+	if err := db.RecordDedupKey(lifecycleConfig.ID, "lifecycle-dedup", 60); err != nil {
+		t.Fatalf("record lifecycle dedup key: %v", err)
+	}
+
+	t.Run("delete monitor", func(t *testing.T) {
+		message := bot.handleDeleteMonitor(user, fmt.Sprint(lifecycleConfig.ID))
+		if !strings.Contains(message, fmt.Sprintf("已删除监控 #%d", lifecycleConfig.ID)) {
+			t.Fatalf("delete output mismatch: %s", message)
+		}
+		persisted, err := db.GetMonitorConfig(lifecycleConfig.ID)
+		if err != nil {
+			t.Fatalf("load deleted monitor: %v", err)
+		}
+		if persisted != nil {
+			t.Fatalf("expected deleted monitor to be removed, got %#v", persisted)
+		}
+		if _, exists := monitorMgr.GetMonitor(lifecycleConfig.ID); exists {
+			t.Fatalf("expected deleted monitor %d to be absent from manager", lifecycleConfig.ID)
+		}
+		assertMonitorRowCount(t, db, "alert_history", lifecycleConfig.ID, 0)
+		assertMonitorRowCount(t, db, "alert_dedup", lifecycleConfig.ID, 0)
+	})
+
+	t.Run("delete monitor invalid usage", func(t *testing.T) {
+		message := bot.handleDeleteMonitor(user, "")
+		if !strings.Contains(message, "用法：/deletemonitor <id>") {
+			t.Fatalf("unexpected delete usage output: %s", message)
 		}
 	})
 }
@@ -146,5 +288,17 @@ func mustCreateMonitorConfig(t *testing.T, db *storage.DB, config *models.Monito
 	t.Helper()
 	if err := db.CreateMonitorConfig(config); err != nil {
 		t.Fatalf("create monitor config: %v", err)
+	}
+}
+
+func assertMonitorRowCount(t *testing.T, db *storage.DB, table string, monitorID int64, want int) {
+	t.Helper()
+	query := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE monitor_config_id = ?", table)
+	var got int
+	if err := db.Conn().QueryRow(query, monitorID).Scan(&got); err != nil {
+		t.Fatalf("count rows in %s: %v", table, err)
+	}
+	if got != want {
+		t.Fatalf("expected %d rows in %s for monitor %d, got %d", want, table, monitorID, got)
 	}
 }

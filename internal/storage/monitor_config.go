@@ -348,11 +348,20 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 	return errors.Wrap(err, "failed to update monitor config")
 }
 
-// DeleteMonitorConfig deletes a monitor configuration
+// DeleteMonitorConfig deletes a monitor configuration and related runtime data.
 func (db *DB) DeleteMonitorConfig(id int64) error {
-	query := `DELETE FROM monitor_configs WHERE id = ?`
-	_, err := db.conn.Exec(query, id)
-	return errors.Wrap(err, "failed to delete monitor config")
+	return errors.Wrap(db.WithTransaction(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM alert_history WHERE monitor_config_id = ?`, id); err != nil {
+			return errors.Wrap(err, "failed to delete monitor alerts")
+		}
+		if _, err := tx.Exec(`DELETE FROM alert_dedup WHERE monitor_config_id = ?`, id); err != nil {
+			return errors.Wrap(err, "failed to delete monitor dedup keys")
+		}
+		if _, err := tx.Exec(`DELETE FROM monitor_configs WHERE id = ?`, id); err != nil {
+			return errors.Wrap(err, "failed to delete monitor config")
+		}
+		return nil
+	}), "failed to delete monitor config")
 }
 
 // CountUserMonitors counts the number of monitors for a user

@@ -87,6 +87,48 @@ func (db *DB) GetRecentAlerts(userID int64, limit int) ([]*models.Alert, error) 
 	}
 	defer rows.Close()
 
+	alerts, err := scanAlerts(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, alert := range alerts {
+		alert.UserID = userID
+	}
+
+	return alerts, nil
+}
+
+// GetRecentAlertsByMonitorID retrieves recent alerts for a specific monitor owned by a user.
+func (db *DB) GetRecentAlertsByMonitorID(userID, monitorConfigID int64, limit int) ([]*models.Alert, error) {
+	query := `
+		SELECT a.id, a.monitor_config_id, a.alert_type, a.title, a.message,
+			a.block_number, a.transaction_hash, a.event_data,
+			a.sent_at, a.is_sent, a.retry_count, a.created_at
+		FROM alert_history a
+		JOIN monitor_configs m ON a.monitor_config_id = m.id
+		WHERE m.user_id = ? AND a.monitor_config_id = ?
+		ORDER BY a.created_at DESC
+		LIMIT ?
+	`
+
+	rows, err := db.conn.Query(query, userID, monitorConfigID, limit)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to query recent alerts by monitor id")
+	}
+	defer rows.Close()
+
+	alerts, err := scanAlerts(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, alert := range alerts {
+		alert.UserID = userID
+	}
+
+	return alerts, nil
+}
+
+func scanAlerts(rows *sql.Rows) ([]*models.Alert, error) {
 	var alerts []*models.Alert
 	for rows.Next() {
 		var alert models.Alert
@@ -106,7 +148,6 @@ func (db *DB) GetRecentAlerts(userID int64, limit int) ([]*models.Alert, error) 
 			&alert.RetryCount,
 			&alert.CreatedAt,
 		)
-
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to scan alert")
 		}
@@ -114,8 +155,6 @@ func (db *DB) GetRecentAlerts(userID int64, limit int) ([]*models.Alert, error) 
 		if sentAt.Valid {
 			alert.SentAt = &sentAt.Time
 		}
-		alert.UserID = userID
-
 		alerts = append(alerts, &alert)
 	}
 

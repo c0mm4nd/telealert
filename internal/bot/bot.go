@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -137,6 +138,14 @@ func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 		response = b.handleStats()
 	case "mymonitors":
 		response = b.handleMyMonitors(user)
+	case "monitor":
+		response = b.handleMonitorDetail(user, strings.TrimSpace(message.CommandArguments()))
+	case "pausemonitor":
+		response = b.handlePauseMonitor(user, strings.TrimSpace(message.CommandArguments()))
+	case "resumemonitor":
+		response = b.handleResumeMonitor(user, strings.TrimSpace(message.CommandArguments()))
+	case "deletemonitor":
+		response = b.handleDeleteMonitor(user, strings.TrimSpace(message.CommandArguments()))
 	case "newmonitor":
 		b.startMonitorWizard(message.Chat.ID, user)
 		return
@@ -179,6 +188,10 @@ func (b *Bot) handleHelp() string {
 /chains - 查看支持的区块链
 /stats - 查看系统统计
 /mymonitors - 查看我的监控
+/monitor <id> - 查看单个监控详情
+/pausemonitor <id> - 暂停监控
+/resumemonitor <id> - 恢复监控
+/deletemonitor <id> - 删除监控
 /newmonitor - 创建新监控
 /cancel - 取消当前创建流程
 
@@ -274,6 +287,258 @@ func (b *Bot) handleMyMonitors(user *models.User) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+func (b *Bot) handleMonitorDetail(user *models.User, rawArgs string) string {
+	args := strings.Fields(strings.TrimSpace(rawArgs))
+	if len(args) != 1 {
+		return "用法：/monitor <id>\n例如：/monitor 1"
+	}
+
+	monitorID, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil || monitorID <= 0 {
+		return "监控 ID 必须是正整数。\n用法：/monitor <id>"
+	}
+
+	config, err := b.storage.GetMonitorConfig(monitorID)
+	if err != nil {
+		b.log.Error("Failed to load monitor detail", zap.Error(err), zap.Int64("monitor_id", monitorID), zap.Int64("user_id", user.ID))
+		return "❌ 获取监控详情失败，请稍后重试。"
+	}
+	if config == nil || config.UserID != user.ID {
+		return "未找到该监控，或你无权查看。"
+	}
+
+	alertStats, err := b.storage.GetAlertStatsByMonitorIDs([]int64{monitorID})
+	if err != nil {
+		b.log.Error("Failed to load monitor alert stats", zap.Error(err), zap.Int64("monitor_id", monitorID), zap.Int64("user_id", user.ID))
+		alertStats = map[int64]storage.MonitorAlertStats{monitorID: {}}
+	}
+
+	recentAlerts, err := b.storage.GetRecentAlertsByMonitorID(user.ID, monitorID, 3)
+	if err != nil {
+		b.log.Error("Failed to load recent alerts by monitor", zap.Error(err), zap.Int64("monitor_id", monitorID), zap.Int64("user_id", user.ID))
+		recentAlerts = nil
+	}
+
+	return b.formatMonitorDetail(config, b.chainMap(), alertStats[monitorID], recentAlerts)
+}
+
+func (b *Bot) handlePauseMonitor(user *models.User, rawArgs string) string {
+	monitorID, message, ok := parseMonitorIDArg(rawArgs, "pausemonitor")
+	if !ok {
+		return message
+	}
+
+	config, message, ok := b.loadOwnedMonitorConfig(user, monitorID)
+	if !ok {
+		return message
+	}
+	if !config.IsActive {
+		return fmt.Sprintf("监控 #%d 已处于暂停状态。", config.ID)
+	}
+
+	hadMonitor := false
+	if b.monitorMgr != nil {
+		if _, exists := b.monitorMgr.GetMonitor(config.ID); exists {
+			hadMonitor = true
+			if err := b.monitorMgr.RemoveMonitor(config.ID); err != nil {
+				b.log.Error("Failed to remove monitor while pausing", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+				return "❌ 暂停监控失败，请稍后重试。"
+			}
+		}
+	}
+
+	config.IsActive = false
+	if err := b.storage.UpdateMonitorConfig(config); err != nil {
+		config.IsActive = true
+		if hadMonitor && b.monitorMgr != nil {
+			_ = b.monitorMgr.AddMonitor(config)
+		}
+		b.log.Error("Failed to persist paused monitor", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+		return "❌ 暂停监控失败，请稍后重试。"
+	}
+
+	return fmt.Sprintf("已暂停监控 #%d：%s", config.ID, config.Name)
+}
+
+func (b *Bot) handleResumeMonitor(user *models.User, rawArgs string) string {
+	monitorID, message, ok := parseMonitorIDArg(rawArgs, "resumemonitor")
+	if !ok {
+		return message
+	}
+
+	config, message, ok := b.loadOwnedMonitorConfig(user, monitorID)
+	if !ok {
+		return message
+	}
+
+	if config.IsActive {
+		if b.monitorMgr != nil {
+			if _, exists := b.monitorMgr.GetMonitor(config.ID); !exists {
+				if err := b.monitorMgr.AddMonitor(config); err != nil {
+					b.log.Error("Failed to attach already-active monitor", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+					return "❌ 恢复监控失败，请稍后重试。"
+				}
+			}
+		}
+		return fmt.Sprintf("监控 #%d 已在运行。", config.ID)
+	}
+
+	config.IsActive = true
+	if err := b.storage.UpdateMonitorConfig(config); err != nil {
+		b.log.Error("Failed to persist resumed monitor", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+		return "❌ 恢复监控失败，请稍后重试。"
+	}
+
+	if b.monitorMgr != nil {
+		if _, exists := b.monitorMgr.GetMonitor(config.ID); !exists {
+			if err := b.monitorMgr.AddMonitor(config); err != nil {
+				config.IsActive = false
+				_ = b.storage.UpdateMonitorConfig(config)
+				b.log.Error("Failed to start resumed monitor", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+				return "❌ 恢复监控失败，请稍后重试。"
+			}
+		}
+	}
+
+	return fmt.Sprintf("已恢复监控 #%d：%s", config.ID, config.Name)
+}
+
+func (b *Bot) handleDeleteMonitor(user *models.User, rawArgs string) string {
+	monitorID, message, ok := parseMonitorIDArg(rawArgs, "deletemonitor")
+	if !ok {
+		return message
+	}
+
+	config, message, ok := b.loadOwnedMonitorConfig(user, monitorID)
+	if !ok {
+		return message
+	}
+
+	hadMonitor := false
+	if b.monitorMgr != nil {
+		if _, exists := b.monitorMgr.GetMonitor(config.ID); exists {
+			hadMonitor = true
+			if err := b.monitorMgr.RemoveMonitor(config.ID); err != nil {
+				b.log.Error("Failed to remove monitor while deleting", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+				return "❌ 删除监控失败，请稍后重试。"
+			}
+		}
+	}
+
+	if err := b.storage.DeleteMonitorConfig(config.ID); err != nil {
+		if hadMonitor && config.IsActive && b.monitorMgr != nil {
+			_ = b.monitorMgr.AddMonitor(config)
+		}
+		b.log.Error("Failed to delete monitor config", zap.Error(err), zap.Int64("monitor_id", config.ID), zap.Int64("user_id", user.ID))
+		return "❌ 删除监控失败，请稍后重试。"
+	}
+
+	return fmt.Sprintf("已删除监控 #%d：%s", config.ID, config.Name)
+}
+
+func parseMonitorIDArg(rawArgs string, command string) (int64, string, bool) {
+	args := strings.Fields(strings.TrimSpace(rawArgs))
+	if len(args) != 1 {
+		return 0, fmt.Sprintf("用法：/%s <id>\n例如：/%s 1", command, command), false
+	}
+	monitorID, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil || monitorID <= 0 {
+		return 0, fmt.Sprintf("监控 ID 必须是正整数。\n用法：/%s <id>", command), false
+	}
+	return monitorID, "", true
+}
+
+func (b *Bot) loadOwnedMonitorConfig(user *models.User, monitorID int64) (*models.MonitorConfig, string, bool) {
+	config, err := b.storage.GetMonitorConfig(monitorID)
+	if err != nil {
+		b.log.Error("Failed to load monitor config", zap.Error(err), zap.Int64("monitor_id", monitorID), zap.Int64("user_id", user.ID))
+		return nil, "❌ 获取监控失败，请稍后重试。", false
+	}
+	if config == nil || config.UserID != user.ID {
+		return nil, "未找到该监控，或你无权操作。", false
+	}
+	return config, "", true
+}
+
+func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int64]*models.Chain, triggerStats storage.MonitorAlertStats, recentAlerts []*models.Alert) string {
+	status := b.monitorStatusIcon(config)
+	chainName := fmt.Sprintf("Chain %d", config.ChainID)
+	if chain, ok := chainMap[config.ChainID]; ok {
+		chainName = chain.Name
+	}
+
+	lines := []string{
+		"🔎 监控详情",
+		"",
+		fmt.Sprintf("ID: %d", config.ID),
+		fmt.Sprintf("状态: %s", status),
+		fmt.Sprintf("名称: %s", config.Name),
+		fmt.Sprintf("类型: %s", monitorTypeLabel(config.MonitorType)),
+		fmt.Sprintf("链: %s", chainName),
+		fmt.Sprintf("目标: %s", config.TargetAddress),
+	}
+
+	switch config.MonitorType {
+	case string(models.MonitorTypeState):
+		if strings.TrimSpace(config.QueryPlan) != "" {
+			lines = append(lines, fmt.Sprintf("查询方案: %s", config.QueryPlanSummaryLabel()))
+		} else {
+			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+		}
+		if strings.TrimSpace(config.ReturnType) != "" {
+			lines = append(lines, fmt.Sprintf("返回类型: %s", config.ReturnType))
+		}
+	case string(models.MonitorTypeBalance):
+		if config.TokenAddress == "" {
+			lines = append(lines, "资产: 原生币")
+		} else {
+			lines = append(lines, fmt.Sprintf("代币: %s", config.TokenAddress))
+		}
+	case string(models.MonitorTypeEvent):
+		lines = append(lines, fmt.Sprintf("事件: %s", config.EventSignature))
+	case string(models.MonitorTypeTransaction):
+		lines = append(lines,
+			fmt.Sprintf("方向: %s", config.TxDirection),
+			fmt.Sprintf("最小金额: %s Wei", zeroIfEmpty(config.MinValue)),
+		)
+	}
+
+	if currentValue := b.monitorCurrentValueSummary(config); currentValue != "" {
+		lines = append(lines, fmt.Sprintf("当前值: %s", currentValue))
+	}
+	if config.LastCheckedBlock > 0 && (config.MonitorType == string(models.MonitorTypeEvent) || config.MonitorType == string(models.MonitorTypeTransaction)) {
+		lines = append(lines, fmt.Sprintf("最近检查块: %d", config.LastCheckedBlock))
+	}
+	lines = append(lines,
+		fmt.Sprintf("上次查询: %s", formatMonitorSummaryTime(config.LastQueryAt)),
+		fmt.Sprintf("上次触发: %s", formatMonitorSummaryTime(triggerStats.LastTriggeredAt)),
+		fmt.Sprintf("已查询: %d 次", config.QueryCount),
+		fmt.Sprintf("已触发: %d 次", triggerStats.Count),
+		fmt.Sprintf("最近错误: %s", formatMonitorDetailError(config.LastError)),
+	)
+	if config.ThresholdCondition != "" {
+		lines = append(lines, fmt.Sprintf("条件: %s", monitorConditionSummary(config)))
+	}
+	lines = append(lines,
+		fmt.Sprintf("间隔: %d 秒", config.CheckInterval),
+		fmt.Sprintf("创建时间: %s", formatMonitorSummaryTime(&config.CreatedAt)),
+		fmt.Sprintf("更新时间: %s", formatMonitorSummaryTime(&config.UpdatedAt)),
+		fmt.Sprintf("操作: /pausemonitor %d / /resumemonitor %d / /deletemonitor %d", config.ID, config.ID, config.ID),
+		"",
+		"最近告警：",
+	)
+
+	if len(recentAlerts) == 0 {
+		lines = append(lines, "暂无")
+	} else {
+		for _, recentAlert := range recentAlerts {
+			lines = append(lines, formatRecentAlertSummary(recentAlert))
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
 // SendAlert sends an alert to a user (implements alert.AlertSender)
 func (b *Bot) SendAlert(userID int64, message string) error {
 	msg := tgbotapi.NewMessage(userID, message)
@@ -351,15 +616,7 @@ func (b *Bot) chainMap() map[int64]*models.Chain {
 }
 
 func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[int64]*models.Chain, triggerStats storage.MonitorAlertStats) string {
-	status := "⏸️"
-	if config.IsActive {
-		status = "⚠️"
-		if b.monitorMgr != nil {
-			if monitorInstance, exists := b.monitorMgr.GetMonitor(config.ID); exists && monitorInstance.IsRunning() {
-				status = "✅"
-			}
-		}
-	}
+	status := b.monitorStatusIcon(config)
 
 	chainName := fmt.Sprintf("Chain %d", config.ChainID)
 	if chain, ok := chainMap[config.ChainID]; ok {
@@ -370,6 +627,7 @@ func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[in
 		fmt.Sprintf("%s #%d [%s] %s", status, config.ID, monitorTypeLabel(config.MonitorType), config.Name),
 		fmt.Sprintf("链: %s", chainName),
 		fmt.Sprintf("目标: %s", utils.ShortenAddress(config.TargetAddress)),
+		fmt.Sprintf("详情: /monitor %d", config.ID),
 	}
 
 	switch config.MonitorType {
@@ -458,7 +716,61 @@ func formatMonitorSummaryError(lastError string) string {
 	if trimmed == "" {
 		return "无"
 	}
+	return truncateBotText(trimmed, 80)
+}
+
+func (b *Bot) monitorStatusIcon(config *models.MonitorConfig) string {
+	status := "⏸️"
+	if config.IsActive {
+		status = "⚠️"
+		if b.monitorMgr != nil {
+			if monitorInstance, exists := b.monitorMgr.GetMonitor(config.ID); exists && monitorInstance.IsRunning() {
+				status = "✅"
+			}
+		}
+	}
+	return status
+}
+
+func formatMonitorDetailError(lastError string) string {
+	trimmed := strings.TrimSpace(lastError)
+	if trimmed == "" {
+		return "无"
+	}
 	return trimmed
+}
+
+func formatRecentAlertSummary(alert *models.Alert) string {
+	parts := []string{formatMonitorSummaryTime(&alert.CreatedAt), alert.Title}
+	if alert.BlockNumber > 0 {
+		parts = append(parts, fmt.Sprintf("块 #%d", alert.BlockNumber))
+	}
+	if strings.TrimSpace(alert.TransactionHash) != "" {
+		parts = append(parts, utils.ShortenAddress(alert.TransactionHash))
+	}
+
+	line := "- " + strings.Join(parts, " | ")
+	message := truncateBotText(singleLineBotText(alert.Message), 120)
+	if message == "" {
+		return line
+	}
+	return line + "\n  " + message
+}
+
+func singleLineBotText(text string) string {
+	replacer := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
+	return strings.Join(strings.Fields(replacer.Replace(text)), " ")
+}
+
+func truncateBotText(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 func formatTypeStats(raw interface{}) string {
