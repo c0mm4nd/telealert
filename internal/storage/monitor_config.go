@@ -18,9 +18,9 @@ func (db *DB) CreateMonitorConfig(config *models.MonitorConfig) error {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, return_type, last_value, expected_value,
-			check_interval, last_checked_block, is_active
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	result, err := db.conn.Exec(query,
@@ -40,11 +40,15 @@ func (db *DB) CreateMonitorConfig(config *models.MonitorConfig) error {
 		config.MethodSignature,
 		config.MethodABI,
 		methodParamsJSON,
+		config.QueryPlan,
 		config.ReturnType,
 		config.LastValue,
 		config.ExpectedValue,
 		config.CheckInterval,
 		config.LastCheckedBlock,
+		config.QueryCount,
+		config.LastQueryAt,
+		config.LastError,
 		config.IsActive,
 	)
 
@@ -68,14 +72,15 @@ func (db *DB) GetMonitorConfig(id int64) (*models.MonitorConfig, error) {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, return_type, last_value, expected_value,
-			check_interval, last_checked_block, is_active, created_at, updated_at
+			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE id = ?
 	`
 
 	var config models.MonitorConfig
-	var eventTopicsJSON, methodParamsJSON sql.NullString
+	var eventTopicsJSON, methodParamsJSON, lastError sql.NullString
+	var lastQueryAt sql.NullTime
 
 	err := db.conn.QueryRow(query, id).Scan(
 		&config.ID,
@@ -95,11 +100,15 @@ func (db *DB) GetMonitorConfig(id int64) (*models.MonitorConfig, error) {
 		&config.MethodSignature,
 		&config.MethodABI,
 		&methodParamsJSON,
+		&config.QueryPlan,
 		&config.ReturnType,
 		&config.LastValue,
 		&config.ExpectedValue,
 		&config.CheckInterval,
 		&config.LastCheckedBlock,
+		&config.QueryCount,
+		&lastQueryAt,
+		&lastError,
 		&config.IsActive,
 		&config.CreatedAt,
 		&config.UpdatedAt,
@@ -118,6 +127,13 @@ func (db *DB) GetMonitorConfig(id int64) (*models.MonitorConfig, error) {
 	if methodParamsJSON.Valid {
 		_ = config.LoadMethodParamsFromJSON(methodParamsJSON.String)
 	}
+	if lastQueryAt.Valid {
+		timestamp := lastQueryAt.Time
+		config.LastQueryAt = &timestamp
+	}
+	if lastError.Valid {
+		config.LastError = lastError.String
+	}
 
 	return &config, nil
 }
@@ -129,8 +145,8 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, return_type, last_value, expected_value,
-			check_interval, last_checked_block, is_active, created_at, updated_at
+			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE is_active = 1
 		ORDER BY created_at ASC
@@ -145,7 +161,8 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 	var configs []*models.MonitorConfig
 	for rows.Next() {
 		var config models.MonitorConfig
-		var eventTopicsJSON, methodParamsJSON sql.NullString
+		var eventTopicsJSON, methodParamsJSON, lastError sql.NullString
+		var lastQueryAt sql.NullTime
 
 		err := rows.Scan(
 			&config.ID,
@@ -165,11 +182,15 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 			&config.MethodSignature,
 			&config.MethodABI,
 			&methodParamsJSON,
+			&config.QueryPlan,
 			&config.ReturnType,
 			&config.LastValue,
 			&config.ExpectedValue,
 			&config.CheckInterval,
 			&config.LastCheckedBlock,
+			&config.QueryCount,
+			&lastQueryAt,
+			&lastError,
 			&config.IsActive,
 			&config.CreatedAt,
 			&config.UpdatedAt,
@@ -184,6 +205,13 @@ func (db *DB) GetActiveMonitorConfigs() ([]*models.MonitorConfig, error) {
 		}
 		if methodParamsJSON.Valid {
 			_ = config.LoadMethodParamsFromJSON(methodParamsJSON.String)
+		}
+		if lastQueryAt.Valid {
+			timestamp := lastQueryAt.Time
+			config.LastQueryAt = &timestamp
+		}
+		if lastError.Valid {
+			config.LastError = lastError.String
 		}
 
 		configs = append(configs, &config)
@@ -199,8 +227,8 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 			event_signature, event_topics,
 			token_address, balance_threshold, threshold_condition, last_balance,
 			tx_direction, min_value,
-			method_signature, method_abi, method_params, return_type, last_value, expected_value,
-			check_interval, last_checked_block, is_active, created_at, updated_at
+			method_signature, method_abi, method_params, query_plan, return_type, last_value, expected_value,
+			check_interval, last_checked_block, query_count, last_query_at, last_error, is_active, created_at, updated_at
 		FROM monitor_configs
 		WHERE user_id = ?
 		ORDER BY created_at DESC
@@ -215,7 +243,8 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 	var configs []*models.MonitorConfig
 	for rows.Next() {
 		var config models.MonitorConfig
-		var eventTopicsJSON, methodParamsJSON sql.NullString
+		var eventTopicsJSON, methodParamsJSON, lastError sql.NullString
+		var lastQueryAt sql.NullTime
 
 		err := rows.Scan(
 			&config.ID,
@@ -235,11 +264,15 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 			&config.MethodSignature,
 			&config.MethodABI,
 			&methodParamsJSON,
+			&config.QueryPlan,
 			&config.ReturnType,
 			&config.LastValue,
 			&config.ExpectedValue,
 			&config.CheckInterval,
 			&config.LastCheckedBlock,
+			&config.QueryCount,
+			&lastQueryAt,
+			&lastError,
 			&config.IsActive,
 			&config.CreatedAt,
 			&config.UpdatedAt,
@@ -254,6 +287,13 @@ func (db *DB) GetUserMonitorConfigs(userID int64) ([]*models.MonitorConfig, erro
 		}
 		if methodParamsJSON.Valid {
 			_ = config.LoadMethodParamsFromJSON(methodParamsJSON.String)
+		}
+		if lastQueryAt.Valid {
+			timestamp := lastQueryAt.Time
+			config.LastQueryAt = &timestamp
+		}
+		if lastError.Valid {
+			config.LastError = lastError.String
 		}
 
 		configs = append(configs, &config)
@@ -273,8 +313,8 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 			event_signature = ?, event_topics = ?,
 			token_address = ?, balance_threshold = ?, threshold_condition = ?, last_balance = ?,
 			tx_direction = ?, min_value = ?,
-			method_signature = ?, method_abi = ?, method_params = ?, return_type = ?, last_value = ?, expected_value = ?,
-			check_interval = ?, last_checked_block = ?, is_active = ?
+			method_signature = ?, method_abi = ?, method_params = ?, query_plan = ?, return_type = ?, last_value = ?, expected_value = ?,
+			check_interval = ?, last_checked_block = ?, query_count = ?, last_query_at = ?, last_error = ?, is_active = ?
 		WHERE id = ?
 	`
 
@@ -292,11 +332,15 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 		config.MethodSignature,
 		config.MethodABI,
 		methodParamsJSON,
+		config.QueryPlan,
 		config.ReturnType,
 		config.LastValue,
 		config.ExpectedValue,
 		config.CheckInterval,
 		config.LastCheckedBlock,
+		config.QueryCount,
+		config.LastQueryAt,
+		config.LastError,
 		config.IsActive,
 		config.ID,
 	)

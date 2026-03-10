@@ -43,9 +43,9 @@ func FormatAlert(alert *models.Alert, config *models.MonitorConfig, chain *model
 	// Explorer link
 	if chain.ExplorerURL != "" {
 		if alert.TransactionHash != "" {
-			msg.WriteString(fmt.Sprintf("\n🔗 [在浏览器查看](%s/tx/%s)\n", chain.ExplorerURL, alert.TransactionHash))
+			msg.WriteString(fmt.Sprintf("\n🔗 浏览器: %s/tx/%s\n", chain.ExplorerURL, alert.TransactionHash))
 		} else {
-			msg.WriteString(fmt.Sprintf("\n🔗 [查看合约](%s/address/%s)\n", chain.ExplorerURL, config.TargetAddress))
+			msg.WriteString(fmt.Sprintf("\n🔗 浏览器: %s/address/%s\n", chain.ExplorerURL, config.TargetAddress))
 		}
 	}
 
@@ -72,10 +72,24 @@ func formatStateAlert(alert *models.Alert, config *models.MonitorConfig, chain *
 	var msg strings.Builder
 
 	shortAddr := utils.ShortenAddress(config.TargetAddress)
-	msg.WriteString(fmt.Sprintf("合约: %s\n", shortAddr))
+	if alert.AlertType == "balance" {
+		msg.WriteString(fmt.Sprintf("地址: %s\n", shortAddr))
+		if config.TokenAddress != "" {
+			msg.WriteString(fmt.Sprintf("代币: %s\n", utils.ShortenAddress(config.TokenAddress)))
+		} else {
+			msg.WriteString(fmt.Sprintf("资产: %s\n", chain.Symbol))
+		}
+	} else {
+		msg.WriteString(fmt.Sprintf("合约: %s\n", shortAddr))
+	}
 
 	// Show method info for state monitoring
-	if config.MethodSignature != "" {
+	if config.QueryPlan != "" {
+		msg.WriteString(fmt.Sprintf("查询方案: %s\n", config.QueryPlanSummaryLabel()))
+		if config.ReturnType != "" {
+			msg.WriteString(fmt.Sprintf("返回类型: %s\n", config.ReturnType))
+		}
+	} else if config.MethodSignature != "" {
 		msg.WriteString(fmt.Sprintf("方法: %s\n", config.MethodSignature))
 		if config.ReturnType != "" {
 			msg.WriteString(fmt.Sprintf("返回类型: %s\n", config.ReturnType))

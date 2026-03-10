@@ -91,6 +91,10 @@ func (a *Alerter) processAlert(alert *models.Alert) error {
 		return nil
 	}
 
+	if alert.CreatedAt.IsZero() {
+		alert.CreatedAt = time.Now()
+	}
+
 	// Save alert to database
 	if err := a.storage.CreateAlert(alert); err != nil {
 		return fmt.Errorf("failed to save alert: %w", err)
@@ -102,10 +106,16 @@ func (a *Alerter) processAlert(alert *models.Alert) error {
 	a.mu.Unlock()
 
 	if sender != nil {
-		if err := sender.SendAlert(alert.UserID, alert.Message); err != nil {
+		telegramID, message, err := a.resolveDelivery(alert)
+		if err != nil {
+			return err
+		}
+
+		if err := sender.SendAlert(telegramID, message); err != nil {
 			a.log.Error("Failed to send alert",
 				zap.Int64("alert_id", alert.ID),
 				zap.Int64("user_id", alert.UserID),
+				zap.Int64("telegram_id", telegramID),
 				zap.Error(err),
 			)
 
@@ -139,6 +149,36 @@ func (a *Alerter) processAlert(alert *models.Alert) error {
 	}
 
 	return nil
+}
+
+func (a *Alerter) resolveDelivery(alert *models.Alert) (int64, string, error) {
+	user, err := a.storage.GetUserByID(alert.UserID)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to load user: %w", err)
+	}
+	if user == nil {
+		return 0, "", fmt.Errorf("user %d not found", alert.UserID)
+	}
+
+	config, err := a.storage.GetMonitorConfig(alert.MonitorConfigID)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to load monitor config: %w", err)
+	}
+	if config == nil {
+		return 0, "", fmt.Errorf("monitor config %d not found", alert.MonitorConfigID)
+	}
+
+	chain, err := a.storage.GetChainByChainID(config.ChainID)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to load chain info: %w", err)
+	}
+
+	message := alert.Message
+	if chain != nil {
+		message = FormatAlert(alert, config, chain)
+	}
+
+	return user.TelegramID, message, nil
 }
 
 // cleanupLoop periodically cleans up expired dedup keys

@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -10,8 +11,8 @@ type MonitorType string
 
 const (
 	MonitorTypeEvent       MonitorType = "event"
-	MonitorTypeBalance     MonitorType = "balance"       // Legacy: use MonitorTypeState instead
-	MonitorTypeState       MonitorType = "state"         // Generic contract state monitoring
+	MonitorTypeBalance     MonitorType = "balance" // Legacy: use MonitorTypeState instead
+	MonitorTypeState       MonitorType = "state"   // Generic contract state monitoring
 	MonitorTypeTransaction MonitorType = "transaction"
 )
 
@@ -38,16 +39,16 @@ const (
 
 // MonitorConfig represents a monitoring configuration
 type MonitorConfig struct {
-	ID                int64     `json:"id"`
-	UserID            int64     `json:"user_id"`
-	ChainID           int64     `json:"chain_id"`
-	MonitorType       string    `json:"monitor_type"`
-	Name              string    `json:"name"`
-	TargetAddress     string    `json:"target_address"`
+	ID            int64  `json:"id"`
+	UserID        int64  `json:"user_id"`
+	ChainID       int64  `json:"chain_id"`
+	MonitorType   string `json:"monitor_type"`
+	Name          string `json:"name"`
+	TargetAddress string `json:"target_address"`
 
 	// Event monitoring fields
-	EventSignature    string   `json:"event_signature,omitempty"`
-	EventTopics       []string `json:"event_topics,omitempty"`
+	EventSignature string   `json:"event_signature,omitempty"`
+	EventTopics    []string `json:"event_topics,omitempty"`
 
 	// Balance monitoring fields (legacy - use state monitoring instead)
 	TokenAddress       string `json:"token_address,omitempty"`
@@ -59,6 +60,7 @@ type MonitorConfig struct {
 	MethodSignature string        `json:"method_signature,omitempty"` // e.g., "totalSupply()", "balanceOf(address)"
 	MethodABI       string        `json:"method_abi,omitempty"`       // JSON ABI for the method
 	MethodParams    []interface{} `json:"method_params,omitempty"`    // Parameters for the method call
+	QueryPlan       string        `json:"query_plan,omitempty"`       // JSON-encoded multi-step query plan
 	ReturnType      string        `json:"return_type,omitempty"`      // Return type: uint256, string, bool, address, etc.
 	LastValue       string        `json:"last_value,omitempty"`       // Last queried return value
 	ExpectedValue   string        `json:"expected_value,omitempty"`   // For equals/not_equals conditions
@@ -68,11 +70,14 @@ type MonitorConfig struct {
 	MinValue    string      `json:"min_value,omitempty"`
 
 	// Common fields
-	CheckInterval    int       `json:"check_interval"`
-	LastCheckedBlock int64     `json:"last_checked_block"`
-	IsActive         bool      `json:"is_active"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	CheckInterval    int        `json:"check_interval"`
+	LastCheckedBlock int64      `json:"last_checked_block"`
+	QueryCount       int64      `json:"query_count"`
+	LastQueryAt      *time.Time `json:"last_query_at,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+	IsActive         bool       `json:"is_active"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // EventTopicsJSON returns EventTopics as JSON string
@@ -112,16 +117,41 @@ func (m *MonitorConfig) LoadMethodParamsFromJSON(jsonStr string) error {
 	if jsonStr == "" {
 		return nil
 	}
-	return json.Unmarshal([]byte(jsonStr), &m.MethodParams)
+	decoder := json.NewDecoder(strings.NewReader(jsonStr))
+	decoder.UseNumber()
+	return decoder.Decode(&m.MethodParams)
 }
 
 // IsStateMonitor checks if this is a state monitoring configuration
 func (m *MonitorConfig) IsStateMonitor() bool {
 	return m.MonitorType == string(MonitorTypeState) ||
-	       (m.MonitorType == string(MonitorTypeBalance) && m.MethodSignature != "")
+		(m.MonitorType == string(MonitorTypeBalance) && m.MethodSignature != "")
 }
 
 // IsLegacyBalanceMonitor checks if this is a legacy balance monitor (without method signature)
 func (m *MonitorConfig) IsLegacyBalanceMonitor() bool {
 	return m.MonitorType == string(MonitorTypeBalance) && m.MethodSignature == ""
+}
+
+func (m *MonitorConfig) QueryPlanSummaryLabel() string {
+	switch strings.TrimSpace(m.MethodSignature) {
+	case "Morpho borrowRateView", "Morpho borrow APY":
+		return "Morpho 借款利率预设"
+	case "Morpho supply APY":
+		return "Morpho 存款 / Earn 利率预设"
+	case "AAVE deposit APR":
+		return "AAVE 存款利率预设"
+	case "AAVE borrow APR":
+		return "AAVE 借款利率预设"
+	case "Euler deposit APY":
+		return "Euler 存款利率预设"
+	case "Euler borrow APY":
+		return "Euler 借款利率预设"
+	case "Silo deposit APR":
+		return "Silo 存款利率预设"
+	case "Silo borrow APR":
+		return "Silo 借款利率预设"
+	default:
+		return "advanced multi-call"
+	}
 }

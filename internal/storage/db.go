@@ -64,6 +64,9 @@ func (db *DB) Migrate() error {
 		"migrations/001_init.sql",
 		"migrations/002_add_indexes.sql",
 		"migrations/003_extend_state_monitoring.sql",
+		"migrations/004_add_query_plan.sql",
+		"migrations/005_add_monitor_query_count.sql",
+		"migrations/006_add_monitor_runtime_fields.sql",
 	}
 
 	for _, migration := range migrations {

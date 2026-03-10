@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/c0mm4nd/telealert/internal/alert"
@@ -113,48 +114,39 @@ func (m *StateMonitor) run(ctx context.Context) {
 }
 
 // check performs a state check
-func (m *StateMonitor) check(ctx context.Context) error {
-	// Prepare method call
-	call := &contract.MethodCall{
-		ContractAddress: m.config.TargetAddress,
-		MethodSignature: m.config.MethodSignature,
-		MethodABI:       m.config.MethodABI,
-		Params:          m.config.MethodParams,
-	}
+func (m *StateMonitor) check(ctx context.Context) (err error) {
+	checkedAt := time.Now()
+	defer persistMonitorCheckState(m.storage, m.log, m.config, checkedAt, &err, m.Type())
 
-	// Call contract method
-	result, err := contract.CallReadOnlyMethod(ctx, m.client.Client(), call)
+	result, err := m.executeQuery(ctx)
 	if err != nil {
 		return fmt.Errorf("contract call failed: %w", err)
 	}
 
 	currentValue := result.StringValue
+	comparisonTarget := m.comparisonTarget()
 
-	// Check threshold condition
 	shouldAlert, err := contract.CompareValues(
 		currentValue,
 		m.config.LastValue,
-		m.config.BalanceThreshold,
+		comparisonTarget,
 		m.config.ThresholdCondition,
 		m.config.ReturnType,
 	)
-
 	if err != nil {
 		return fmt.Errorf("comparison failed: %w", err)
 	}
 
 	if shouldAlert {
-		// Create alert
 		alert := &models.Alert{
 			MonitorConfigID: m.config.ID,
 			UserID:          m.config.UserID,
 			AlertType:       "state",
 			Title:           fmt.Sprintf("合约状态变化 - %s", m.config.Name),
 			Message:         m.formatMessage(m.config.LastValue, currentValue),
-			BlockNumber:     0, // Could get current block number
+			BlockNumber:     0,
 		}
 
-		// Send to queue
 		if !m.alertQueue.Push(alert) {
 			m.log.Warn("Alert queue full",
 				zap.Int64("config_id", m.config.ID),
@@ -168,13 +160,31 @@ func (m *StateMonitor) check(ctx context.Context) error {
 		}
 	}
 
-	// Update last value
 	m.config.LastValue = currentValue
-	if err := m.storage.UpdateMonitorConfig(m.config); err != nil {
-		m.log.Error("Failed to update config", zap.Error(err))
+	m.config.QueryCount++
+	return nil
+}
+
+func (m *StateMonitor) executeQuery(ctx context.Context) (*contract.CallResult, error) {
+	if strings.TrimSpace(m.config.QueryPlan) != "" {
+		return contract.ExecuteQueryPlan(ctx, m.client.Client(), m.config.TargetAddress, m.config.QueryPlan)
 	}
 
-	return nil
+	return contract.CallReadOnlyMethod(ctx, m.client.Client(), &contract.MethodCall{
+		ContractAddress: m.config.TargetAddress,
+		MethodSignature: m.config.MethodSignature,
+		MethodABI:       m.config.MethodABI,
+		Params:          m.config.MethodParams,
+	})
+}
+
+func (m *StateMonitor) comparisonTarget() string {
+	switch m.config.ThresholdCondition {
+	case string(models.ThresholdEquals), string(models.ThresholdContains):
+		return m.config.ExpectedValue
+	default:
+		return m.config.BalanceThreshold
+	}
 }
 
 // formatMessage formats the alert message

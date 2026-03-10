@@ -3,12 +3,16 @@ package bot
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/c0mm4nd/telealert/internal/models"
 	"github.com/c0mm4nd/telealert/internal/monitor"
 	"github.com/c0mm4nd/telealert/internal/storage"
+	"github.com/c0mm4nd/telealert/pkg/utils"
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"go.uber.org/zap"
 )
 
@@ -23,6 +27,9 @@ type Bot struct {
 	wg     sync.WaitGroup
 	closed bool
 	mu     sync.Mutex
+
+	sessionMu sync.RWMutex
+	sessions  map[int64]*monitorWizardSession
 }
 
 // New creates a new Telegram bot
@@ -41,6 +48,7 @@ func New(token string, storage *storage.DB, monitorMgr *monitor.Manager, log *za
 		storage:    storage,
 		monitorMgr: monitorMgr,
 		log:        log,
+		sessions:   make(map[int64]*monitorWizardSession),
 	}, nil
 }
 
@@ -102,7 +110,9 @@ func (b *Bot) handleMessage(message *tgbotapi.Message) {
 	}
 
 	// Handle regular messages
-	// TODO: Implement state machine for multi-step interactions
+	if b.handleWizardMessage(message, user) {
+		return
+	}
 }
 
 // handleCommand handles bot commands
@@ -125,6 +135,17 @@ func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 		response = b.handleChains()
 	case "stats":
 		response = b.handleStats()
+	case "mymonitors":
+		response = b.handleMyMonitors(user)
+	case "newmonitor":
+		b.startMonitorWizard(message.Chat.ID, user)
+		return
+	case "cancel":
+		if b.cancelMonitorWizard(user.TelegramID) {
+			response = "已取消当前监控创建流程。"
+		} else {
+			response = "当前没有进行中的创建流程。"
+		}
 	default:
 		response = "未知命令。请使用 /help 查看可用命令。"
 	}
@@ -157,48 +178,105 @@ func (b *Bot) handleHelp() string {
 /help - 显示此帮助信息
 /chains - 查看支持的区块链
 /stats - 查看系统统计
-/mymonitors - 查看我的监控（待实现）
-/newmonitor - 创建新监控（待实现）
+/mymonitors - 查看我的监控
+/newmonitor - 创建新监控
+/cancel - 取消当前创建流程
 
-更多功能正在开发中...`
+支持创建：状态 / 余额 / 事件 / 交易 监控。
+
+利率 preset 用法：
+1. 发送 /newmonitor
+2. 选择“状态”
+3. 选择链
+4. 在“合约地址”步骤直接输入：morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow`
 }
 
 // handleChains handles /chains command
 func (b *Bot) handleChains() string {
-	// Get chains from monitor manager
-	// For now, return a placeholder
-	return `⛓️ 支持的区块链：
+	chains, err := b.storage.GetAllActiveChains()
+	if err != nil {
+		b.log.Error("Failed to load chains", zap.Error(err))
+		return "❌ 获取链列表失败，请稍后重试。"
+	}
+	if len(chains) == 0 {
+		return "当前没有可用的区块链配置。"
+	}
 
-1. Ethereum (ETH)
-2. BNB Smart Chain (BNB)
-3. Polygon (MATIC)
-4. Arbitrum One
-5. Optimism
-6. Avalanche C-Chain
-7. Base
+	sort.Slice(chains, func(i, j int) bool {
+		return chains[i].ChainID < chains[j].ChainID
+	})
 
-更多链持续添加中...`
+	var lines []string
+	lines = append(lines, "⛓️ 支持的区块链：", "")
+	for _, chain := range chains {
+		lines = append(lines, fmt.Sprintf("- %d: %s (%s)", chain.ChainID, chain.Name, chain.Symbol))
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // handleStats handles /stats command
 func (b *Bot) handleStats() string {
-	stats := b.monitorMgr.GetStats()
+	runningStats := b.monitorMgr.GetStats()
+	userCount, err := b.storage.CountUsers()
+	if err != nil {
+		b.log.Error("Failed to count users", zap.Error(err))
+	}
+	monitorCount, err := b.storage.CountMonitorConfigs()
+	if err != nil {
+		b.log.Error("Failed to count monitors", zap.Error(err))
+	}
+	alertCount, err := b.storage.CountAlerts()
+	if err != nil {
+		b.log.Error("Failed to count alerts", zap.Error(err))
+	}
+	chains, err := b.storage.GetAllActiveChains()
+	if err != nil {
+		b.log.Error("Failed to count chains", zap.Error(err))
+	}
 
-	return fmt.Sprintf(`📊 系统统计：
-
-活跃监控: %d
-按类型分布: %v
-
-系统运行正常 ✅`,
-		stats["total_monitors"],
-		stats["by_type"],
+	return fmt.Sprintf("📊 系统统计：\n\n用户数: %d\n配置监控数: %d\n运行中监控: %d\n支持链数: %d\n累计告警数: %d\n类型分布: %s\n\n系统运行正常 ✅",
+		userCount,
+		monitorCount,
+		runningStats["total_monitors"],
+		len(chains),
+		alertCount,
+		formatTypeStats(runningStats["by_type"]),
 	)
+}
+
+func (b *Bot) handleMyMonitors(user *models.User) string {
+	configs, err := b.storage.GetUserMonitorConfigs(user.ID)
+	if err != nil {
+		b.log.Error("Failed to load user monitors", zap.Error(err), zap.Int64("user_id", user.ID))
+		return "❌ 获取监控列表失败，请稍后重试。"
+	}
+	if len(configs) == 0 {
+		return "你还没有创建任何监控。发送 /newmonitor 开始创建。"
+	}
+
+	monitorIDs := make([]int64, 0, len(configs))
+	for _, config := range configs {
+		monitorIDs = append(monitorIDs, config.ID)
+	}
+	alertStats, err := b.storage.GetAlertStatsByMonitorIDs(monitorIDs)
+	if err != nil {
+		b.log.Error("Failed to load monitor alert stats", zap.Error(err), zap.Int64("user_id", user.ID))
+		alertStats = map[int64]storage.MonitorAlertStats{}
+	}
+
+	chainMap := b.chainMap()
+	lines := []string{fmt.Sprintf("📋 你的监控列表（共 %d 个）：", len(configs)), ""}
+	for _, config := range configs {
+		lines = append(lines, b.formatMonitorSummary(config, chainMap, alertStats[config.ID]), "")
+	}
+
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 // SendAlert sends an alert to a user (implements alert.AlertSender)
 func (b *Bot) SendAlert(userID int64, message string) error {
 	msg := tgbotapi.NewMessage(userID, message)
-	msg.ParseMode = "Markdown"
 
 	_, err := b.api.Send(msg)
 	if err != nil {
@@ -238,4 +316,161 @@ func (b *Bot) Stop() {
 
 	b.log.Info("Stopping bot, waiting for getUpdates to timeout...")
 	b.api.StopReceivingUpdates()
+}
+
+func (b *Bot) getSession(telegramID int64) (*monitorWizardSession, bool) {
+	b.sessionMu.RLock()
+	defer b.sessionMu.RUnlock()
+	session, exists := b.sessions[telegramID]
+	return session, exists
+}
+
+func (b *Bot) setSession(telegramID int64, session *monitorWizardSession) {
+	b.sessionMu.Lock()
+	defer b.sessionMu.Unlock()
+	b.sessions[telegramID] = session
+}
+
+func (b *Bot) clearSession(telegramID int64) {
+	b.sessionMu.Lock()
+	defer b.sessionMu.Unlock()
+	delete(b.sessions, telegramID)
+}
+
+func (b *Bot) chainMap() map[int64]*models.Chain {
+	chains, err := b.storage.GetAllActiveChains()
+	if err != nil {
+		return map[int64]*models.Chain{}
+	}
+
+	result := make(map[int64]*models.Chain, len(chains))
+	for _, chain := range chains {
+		result[chain.ChainID] = chain
+	}
+	return result
+}
+
+func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[int64]*models.Chain, triggerStats storage.MonitorAlertStats) string {
+	status := "⏸️"
+	if config.IsActive {
+		status = "⚠️"
+		if b.monitorMgr != nil {
+			if monitorInstance, exists := b.monitorMgr.GetMonitor(config.ID); exists && monitorInstance.IsRunning() {
+				status = "✅"
+			}
+		}
+	}
+
+	chainName := fmt.Sprintf("Chain %d", config.ChainID)
+	if chain, ok := chainMap[config.ChainID]; ok {
+		chainName = chain.Name
+	}
+
+	lines := []string{
+		fmt.Sprintf("%s #%d [%s] %s", status, config.ID, monitorTypeLabel(config.MonitorType), config.Name),
+		fmt.Sprintf("链: %s", chainName),
+		fmt.Sprintf("目标: %s", utils.ShortenAddress(config.TargetAddress)),
+	}
+
+	switch config.MonitorType {
+	case string(models.MonitorTypeState):
+		if strings.TrimSpace(config.QueryPlan) != "" {
+			lines = append(lines, fmt.Sprintf("查询方案: %s", config.QueryPlanSummaryLabel()))
+		} else {
+			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+		}
+	case string(models.MonitorTypeBalance):
+		if config.TokenAddress == "" {
+			lines = append(lines, "资产: 原生币")
+		} else {
+			lines = append(lines, fmt.Sprintf("代币: %s", utils.ShortenAddress(config.TokenAddress)))
+		}
+	case string(models.MonitorTypeEvent):
+		lines = append(lines, fmt.Sprintf("事件: %s", config.EventSignature))
+	case string(models.MonitorTypeTransaction):
+		lines = append(lines, fmt.Sprintf("方向: %s", config.TxDirection))
+	}
+
+	if currentValue := b.monitorCurrentValueSummary(config); currentValue != "" {
+		lines = append(lines, fmt.Sprintf("当前值: %s", currentValue))
+	}
+	if config.LastCheckedBlock > 0 && (config.MonitorType == string(models.MonitorTypeEvent) || config.MonitorType == string(models.MonitorTypeTransaction)) {
+		lines = append(lines, fmt.Sprintf("最近检查块: %d", config.LastCheckedBlock))
+	}
+	lines = append(lines,
+		fmt.Sprintf("上次查询: %s", formatMonitorSummaryTime(config.LastQueryAt)),
+		fmt.Sprintf("上次触发: %s", formatMonitorSummaryTime(triggerStats.LastTriggeredAt)),
+		fmt.Sprintf("已查询: %d 次", config.QueryCount),
+		fmt.Sprintf("已触发: %d 次", triggerStats.Count),
+		fmt.Sprintf("最近错误: %s", formatMonitorSummaryError(config.LastError)),
+	)
+
+	if config.ThresholdCondition != "" {
+		lines = append(lines, fmt.Sprintf("条件: %s", monitorConditionSummary(config)))
+	}
+	lines = append(lines, fmt.Sprintf("间隔: %d 秒", config.CheckInterval))
+
+	return strings.Join(lines, "\n")
+}
+
+func (b *Bot) monitorCurrentValueSummary(config *models.MonitorConfig) string {
+	if config.MonitorType != string(models.MonitorTypeState) && config.MonitorType != string(models.MonitorTypeBalance) && !config.IsStateMonitor() {
+		return ""
+	}
+
+	if b.monitorMgr != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		currentValue, err := b.monitorMgr.PreviewCurrentValue(ctx, config)
+		if err == nil && strings.TrimSpace(currentValue) != "" {
+			return currentValue
+		}
+		if err != nil {
+			b.log.Warn("Failed to preview current value for monitor summary",
+				zap.Error(err),
+				zap.Int64("config_id", config.ID),
+			)
+		}
+	}
+
+	if config.MonitorType == string(models.MonitorTypeBalance) {
+		if strings.TrimSpace(config.LastBalance) != "" {
+			return config.LastBalance + " (缓存)"
+		}
+		return "暂无"
+	}
+	if strings.TrimSpace(config.LastValue) != "" {
+		return config.LastValue + " (缓存)"
+	}
+	return "暂无"
+}
+
+func formatMonitorSummaryTime(timestamp *time.Time) string {
+	if timestamp == nil || timestamp.IsZero() {
+		return "从未"
+	}
+	return timestamp.In(time.Local).Format("2006-01-02 15:04:05")
+}
+
+func formatMonitorSummaryError(lastError string) string {
+	trimmed := strings.TrimSpace(lastError)
+	if trimmed == "" {
+		return "无"
+	}
+	return trimmed
+}
+
+func formatTypeStats(raw interface{}) string {
+	byType, ok := raw.(map[string]int)
+	if !ok || len(byType) == 0 {
+		return "无"
+	}
+
+	types := make([]string, 0, len(byType))
+	for monitorType, count := range byType {
+		types = append(types, fmt.Sprintf("%s=%d", monitorType, count))
+	}
+	sort.Strings(types)
+	return strings.Join(types, ", ")
 }

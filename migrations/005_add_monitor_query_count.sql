@@ -1,0 +1,1 @@
+ALTER TABLE monitor_configs ADD COLUMN query_count INTEGER NOT NULL DEFAULT 0;

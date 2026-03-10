@@ -3,8 +3,13 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+
+	commonabi "github.com/c0mm4nd/telealert/pkg/abi"
+	"github.com/c0mm4nd/telealert/pkg/contract"
+	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/c0mm4nd/telealert/internal/alert"
 	"github.com/c0mm4nd/telealert/internal/chain"
@@ -159,16 +164,13 @@ func (m *Manager) createMonitor(config *models.MonitorConfig) (Monitor, error) {
 		if config.IsStateMonitor() {
 			return NewStateMonitor(config, client, chainInfo, m.alertQueue, m.storage, m.log), nil
 		}
-		// TODO: Implement legacy balance monitor
-		return nil, fmt.Errorf("legacy balance monitor not implemented")
+		return NewBalanceMonitor(config, client, chainInfo, m.alertQueue, m.storage, m.log), nil
 
 	case string(models.MonitorTypeEvent):
-		// TODO: Implement event monitor
-		return nil, fmt.Errorf("event monitor not implemented")
+		return NewEventMonitor(config, client, chainInfo, m.alertQueue, m.storage, m.log), nil
 
 	case string(models.MonitorTypeTransaction):
-		// TODO: Implement transaction monitor
-		return nil, fmt.Errorf("transaction monitor not implemented")
+		return NewTransactionMonitor(config, client, chainInfo, m.alertQueue, m.storage, m.log), nil
 
 	default:
 		return nil, fmt.Errorf("unknown monitor type: %s", config.MonitorType)
@@ -299,4 +301,66 @@ func (m *Manager) Stop() {
 // Wait waits for the manager to shutdown
 func (m *Manager) Wait() {
 	m.wg.Wait()
+}
+
+func (m *Manager) PreviewCurrentValue(ctx context.Context, config *models.MonitorConfig) (string, error) {
+	client, err := m.chainMgr.GetClient(config.ChainID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get chain client: %w", err)
+	}
+
+	if config.MonitorType == string(models.MonitorTypeState) || config.IsStateMonitor() {
+		if strings.TrimSpace(config.QueryPlan) != "" {
+			result, err := contract.ExecuteQueryPlan(ctx, client.Client(), config.TargetAddress, config.QueryPlan)
+			if err != nil {
+				return "", fmt.Errorf("execute query plan: %w", err)
+			}
+			return result.StringValue, nil
+		}
+
+		methodABI := strings.TrimSpace(config.MethodABI)
+		if methodABI == "" {
+			if strings.TrimSpace(config.MethodSignature) == "" || strings.TrimSpace(config.ReturnType) == "" {
+				return "", fmt.Errorf("state preview requires method_signature and return_type")
+			}
+			methodABI, err = contract.BuildReadOnlyMethodABI(config.MethodSignature, config.ReturnType)
+			if err != nil {
+				return "", fmt.Errorf("build method abi: %w", err)
+			}
+		}
+
+		result, err := contract.CallReadOnlyMethod(ctx, client.Client(), &contract.MethodCall{
+			ContractAddress: config.TargetAddress,
+			MethodSignature: config.MethodSignature,
+			MethodABI:       methodABI,
+			Params:          config.MethodParams,
+		})
+		if err != nil {
+			return "", fmt.Errorf("call read-only method: %w", err)
+		}
+		return result.StringValue, nil
+	}
+
+	if config.MonitorType == string(models.MonitorTypeBalance) {
+		if config.TokenAddress == "" {
+			balance, err := client.GetBalance(ctx, common.HexToAddress(config.TargetAddress), nil)
+			if err != nil {
+				return "", fmt.Errorf("get native balance: %w", err)
+			}
+			return balance.String(), nil
+		}
+
+		result, err := contract.CallReadOnlyMethod(ctx, client.Client(), &contract.MethodCall{
+			ContractAddress: config.TokenAddress,
+			MethodSignature: "balanceOf(address)",
+			MethodABI:       commonabi.ERC20ABI,
+			Params:          []interface{}{config.TargetAddress},
+		})
+		if err != nil {
+			return "", fmt.Errorf("get token balance: %w", err)
+		}
+		return result.StringValue, nil
+	}
+
+	return "", fmt.Errorf("preview is unsupported for monitor type: %s", config.MonitorType)
 }
