@@ -36,7 +36,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"/mymonitors", "/monitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
+		for _, want := range []string{"/mymonitors", "/monitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/recentalerts [n]", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
 			}
@@ -134,19 +134,59 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create second alert: %v", err)
 	}
+	if err := db.CreateAlert(&models.Alert{
+		MonitorConfigID: basicConfig.ID,
+		AlertType:       "balance",
+		Title:           "balance alert",
+		Message:         "balance alert body",
+		BlockNumber:     3,
+	}); err != nil {
+		t.Fatalf("create balance alert: %v", err)
+	}
 
 	t.Run("stats", func(t *testing.T) {
 		message := bot.handleStats()
-		for _, want := range []string{"用户数: 1", "配置监控数: 2", "累计告警数: 2", "支持链数: 2"} {
+		for _, want := range []string{"用户数: 1", "配置监控数: 2", "累计告警数: 3", "支持链数: 2"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("stats output missing %q: %s", want, message)
 			}
 		}
 	})
 
+	t.Run("recent alerts", func(t *testing.T) {
+		message := bot.handleRecentAlerts(user, "")
+		for _, want := range []string{"🔔 最近告警（最近 3 条）：", "balance alert", "second alert", "test alert", "监控: Vitalik 余额", "监控: AAVE USDC 存款利率", "详情: /monitor " + fmt.Sprint(basicConfig.ID)} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("recent alerts output missing %q: %s", want, message)
+			}
+		}
+	})
+
+	t.Run("recent alerts limit", func(t *testing.T) {
+		message := bot.handleRecentAlerts(user, "1")
+		if !strings.Contains(message, "🔔 最近告警（最近 1 条）：") {
+			t.Fatalf("recent alerts limit heading mismatch: %s", message)
+		}
+		if !strings.Contains(message, "balance alert") {
+			t.Fatalf("recent alerts limit should show newest alert: %s", message)
+		}
+		if strings.Contains(message, "second alert") {
+			t.Fatalf("recent alerts limit should not include older alerts: %s", message)
+		}
+	})
+
+	t.Run("recent alerts invalid usage", func(t *testing.T) {
+		for _, raw := range []string{"abc", "0", "1 2"} {
+			message := bot.handleRecentAlerts(user, raw)
+			if !strings.Contains(message, "用法：/recentalerts [n]") && !strings.Contains(message, "告警条数必须是正整数") {
+				t.Fatalf("unexpected recent alerts usage output for %q: %s", raw, message)
+			}
+		}
+	})
+
 	t.Run("mymonitors", func(t *testing.T) {
 		message := bot.handleMyMonitors(user)
-		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "上次触发: 从未", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 0 次", "最近错误: 无", "最近错误: rpc timeout example"} {
+		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 1 次", "最近错误: 无", "最近错误: rpc timeout example"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("my monitors output missing %q: %s", want, message)
 			}
@@ -162,9 +202,9 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 		}
 	})
 
-	t.Run("monitor detail with error and no alerts", func(t *testing.T) {
+	t.Run("monitor detail with error and alerts", func(t *testing.T) {
 		message := bot.handleMonitorDetail(user, fmt.Sprint(basicConfig.ID))
-		for _, want := range []string{"Vitalik 余额", "最近错误: rpc timeout example", "最近告警：", "暂无"} {
+		for _, want := range []string{"Vitalik 余额", "最近错误: rpc timeout example", "最近告警：", "balance alert"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("monitor detail error output missing %q: %s", want, message)
 			}
@@ -249,7 +289,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 		AlertType:       "state",
 		Title:           "lifecycle alert",
 		Message:         "lifecycle alert body",
-		BlockNumber:     3,
+		BlockNumber:     4,
 	}); err != nil {
 		t.Fatalf("create lifecycle alert: %v", err)
 	}

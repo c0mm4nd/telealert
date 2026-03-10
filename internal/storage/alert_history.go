@@ -77,7 +77,7 @@ func (db *DB) GetRecentAlerts(userID int64, limit int) ([]*models.Alert, error) 
 		FROM alert_history a
 		JOIN monitor_configs m ON a.monitor_config_id = m.id
 		WHERE m.user_id = ?
-		ORDER BY a.created_at DESC
+		ORDER BY a.created_at DESC, a.id DESC
 		LIMIT ?
 	`
 
@@ -107,7 +107,7 @@ func (db *DB) GetRecentAlertsByMonitorID(userID, monitorConfigID int64, limit in
 		FROM alert_history a
 		JOIN monitor_configs m ON a.monitor_config_id = m.id
 		WHERE m.user_id = ? AND a.monitor_config_id = ?
-		ORDER BY a.created_at DESC
+		ORDER BY a.created_at DESC, a.id DESC
 		LIMIT ?
 	`
 

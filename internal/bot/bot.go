@@ -136,6 +136,8 @@ func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 		response = b.handleChains()
 	case "stats":
 		response = b.handleStats()
+	case "recentalerts":
+		response = b.handleRecentAlerts(user, strings.TrimSpace(message.CommandArguments()))
 	case "mymonitors":
 		response = b.handleMyMonitors(user)
 	case "monitor":
@@ -187,6 +189,7 @@ func (b *Bot) handleHelp() string {
 /help - 显示此帮助信息
 /chains - 查看支持的区块链
 /stats - 查看系统统计
+/recentalerts [n] - 查看最近告警
 /mymonitors - 查看我的监控
 /monitor <id> - 查看单个监控详情
 /pausemonitor <id> - 暂停监控
@@ -256,6 +259,40 @@ func (b *Bot) handleStats() string {
 		alertCount,
 		formatTypeStats(runningStats["by_type"]),
 	)
+}
+
+func (b *Bot) handleRecentAlerts(user *models.User, rawArgs string) string {
+	limit, message, ok := parseRecentAlertsLimit(rawArgs)
+	if !ok {
+		return message
+	}
+
+	alerts, err := b.storage.GetRecentAlerts(user.ID, limit)
+	if err != nil {
+		b.log.Error("Failed to load recent alerts", zap.Error(err), zap.Int64("user_id", user.ID))
+		return "❌ 获取最近告警失败，请稍后重试。"
+	}
+	if len(alerts) == 0 {
+		return "暂无告警记录。"
+	}
+
+	configs, err := b.storage.GetUserMonitorConfigs(user.ID)
+	if err != nil {
+		b.log.Error("Failed to load user monitors for recent alerts", zap.Error(err), zap.Int64("user_id", user.ID))
+		return "❌ 获取最近告警失败，请稍后重试。"
+	}
+	monitorByID := make(map[int64]*models.MonitorConfig, len(configs))
+	for _, config := range configs {
+		monitorByID[config.ID] = config
+	}
+	chainMap := b.chainMap()
+
+	lines := []string{fmt.Sprintf("🔔 最近告警（最近 %d 条）：", len(alerts)), ""}
+	for _, alert := range alerts {
+		lines = append(lines, b.formatRecentAlertListItem(alert, monitorByID, chainMap), "")
+	}
+
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 func (b *Bot) handleMyMonitors(user *models.User) string {
@@ -738,6 +775,62 @@ func formatMonitorDetailError(lastError string) string {
 		return "无"
 	}
 	return trimmed
+}
+
+func parseRecentAlertsLimit(rawArgs string) (int, string, bool) {
+	args := strings.Fields(strings.TrimSpace(rawArgs))
+	if len(args) == 0 {
+		return 5, "", true
+	}
+	if len(args) != 1 {
+		return 0, "用法：/recentalerts [n]\n例如：/recentalerts 5", false
+	}
+	limit, err := strconv.Atoi(args[0])
+	if err != nil || limit <= 0 {
+		return 0, "告警条数必须是正整数。\n用法：/recentalerts [n]", false
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	return limit, "", true
+}
+
+func (b *Bot) formatRecentAlertListItem(alert *models.Alert, monitorByID map[int64]*models.MonitorConfig, chainMap map[int64]*models.Chain) string {
+	config := monitorByID[alert.MonitorConfigID]
+	monitorName := fmt.Sprintf("监控 #%d", alert.MonitorConfigID)
+	monitorType := alert.AlertType
+	chainName := "未知链"
+	if config != nil {
+		monitorName = fmt.Sprintf("%s (#%d)", config.Name, config.ID)
+		monitorType = config.MonitorType
+		if chain, ok := chainMap[config.ChainID]; ok {
+			chainName = chain.Name
+		} else {
+			chainName = fmt.Sprintf("Chain %d", config.ChainID)
+		}
+	}
+
+	lines := []string{
+		fmt.Sprintf("#%d %s", alert.ID, formatMonitorSummaryTime(&alert.CreatedAt)),
+		fmt.Sprintf("监控: %s", monitorName),
+		fmt.Sprintf("类型: %s", monitorTypeLabel(monitorType)),
+		fmt.Sprintf("链: %s", chainName),
+		fmt.Sprintf("标题: %s", alert.Title),
+	}
+	if alert.BlockNumber > 0 {
+		lines = append(lines, fmt.Sprintf("区块: #%d", alert.BlockNumber))
+	}
+	if strings.TrimSpace(alert.TransactionHash) != "" {
+		lines = append(lines, fmt.Sprintf("交易: %s", utils.ShortenAddress(alert.TransactionHash)))
+	}
+	if summary := truncateBotText(singleLineBotText(alert.Message), 120); summary != "" {
+		lines = append(lines, fmt.Sprintf("摘要: %s", summary))
+	}
+	if config != nil {
+		lines = append(lines, fmt.Sprintf("详情: /monitor %d", config.ID))
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func formatRecentAlertSummary(alert *models.Alert) string {
