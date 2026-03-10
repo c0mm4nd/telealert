@@ -142,6 +142,12 @@ func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 		response = b.handleMyMonitors(user)
 	case "monitor":
 		response = b.handleMonitorDetail(user, strings.TrimSpace(message.CommandArguments()))
+	case "editmonitor":
+		var started bool
+		response, started = b.handleEditMonitor(message.Chat.ID, user, strings.TrimSpace(message.CommandArguments()))
+		if started {
+			return
+		}
 	case "pausemonitor":
 		response = b.handlePauseMonitor(user, strings.TrimSpace(message.CommandArguments()))
 	case "resumemonitor":
@@ -153,9 +159,9 @@ func (b *Bot) handleCommand(message *tgbotapi.Message, user *models.User) {
 		return
 	case "cancel":
 		if b.cancelMonitorWizard(user.TelegramID) {
-			response = "已取消当前监控创建流程。"
+			response = "已取消当前监控创建 / 编辑流程。"
 		} else {
-			response = "当前没有进行中的创建流程。"
+			response = "当前没有进行中的创建 / 编辑流程。"
 		}
 	default:
 		response = "未知命令。请使用 /help 查看可用命令。"
@@ -192,11 +198,12 @@ func (b *Bot) handleHelp() string {
 /recentalerts [n] - 查看最近告警
 /mymonitors - 查看我的监控
 /monitor <id> - 查看单个监控详情
+/editmonitor <id> - 编辑监控
 /pausemonitor <id> - 暂停监控
 /resumemonitor <id> - 恢复监控
 /deletemonitor <id> - 删除监控
 /newmonitor - 创建新监控
-/cancel - 取消当前创建流程
+/cancel - 取消当前创建 / 编辑流程
 
 支持创建：状态 / 余额 / 事件 / 交易 监控。
 
@@ -357,6 +364,21 @@ func (b *Bot) handleMonitorDetail(user *models.User, rawArgs string) string {
 	}
 
 	return b.formatMonitorDetail(config, b.chainMap(), alertStats[monitorID], recentAlerts)
+}
+
+func (b *Bot) handleEditMonitor(chatID int64, user *models.User, rawArgs string) (string, bool) {
+	monitorID, message, ok := parseMonitorIDArg(rawArgs, "editmonitor")
+	if !ok {
+		return message, false
+	}
+
+	config, message, ok := b.loadOwnedMonitorConfig(user, monitorID)
+	if !ok {
+		return message, false
+	}
+
+	b.startEditMonitorWizard(chatID, user, config)
+	return "", true
 }
 
 func (b *Bot) handlePauseMonitor(user *models.User, rawArgs string) string {
@@ -560,7 +582,7 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 		fmt.Sprintf("间隔: %d 秒", config.CheckInterval),
 		fmt.Sprintf("创建时间: %s", formatMonitorSummaryTime(&config.CreatedAt)),
 		fmt.Sprintf("更新时间: %s", formatMonitorSummaryTime(&config.UpdatedAt)),
-		fmt.Sprintf("操作: /pausemonitor %d / /resumemonitor %d / /deletemonitor %d", config.ID, config.ID, config.ID),
+		fmt.Sprintf("操作: /editmonitor %d / /pausemonitor %d / /resumemonitor %d / /deletemonitor %d", config.ID, config.ID, config.ID, config.ID),
 		"",
 		"最近告警：",
 	)
@@ -590,6 +612,10 @@ func (b *Bot) SendAlert(userID int64, message string) error {
 
 // sendMessage sends a message to a chat
 func (b *Bot) sendMessage(chatID int64, text string) {
+	if b.api == nil {
+		return
+	}
+
 	msg := tgbotapi.NewMessage(chatID, text)
 
 	if _, err := b.api.Send(msg); err != nil {
@@ -665,6 +691,7 @@ func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[in
 		fmt.Sprintf("链: %s", chainName),
 		fmt.Sprintf("目标: %s", utils.ShortenAddress(config.TargetAddress)),
 		fmt.Sprintf("详情: /monitor %d", config.ID),
+		fmt.Sprintf("编辑: /editmonitor %d", config.ID),
 	}
 
 	switch config.MonitorType {

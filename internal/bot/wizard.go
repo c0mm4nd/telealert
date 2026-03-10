@@ -23,6 +23,8 @@ const (
 	stepMonitorType       monitorWizardStep = "monitor_type"
 	stepChain             monitorWizardStep = "chain"
 	stepName              monitorWizardStep = "name"
+	stepEditField         monitorWizardStep = "edit_field"
+	stepEditName          monitorWizardStep = "edit_name"
 	stepTargetAddress     monitorWizardStep = "target_address"
 	stepStateMethod       monitorWizardStep = "state_method"
 	stepMorphoMode        monitorWizardStep = "morpho_mode"
@@ -41,18 +43,48 @@ const (
 	stepTxMinValue        monitorWizardStep = "tx_min_value"
 )
 
+type monitorWizardMode string
+
+type monitorEditField string
+
+const (
+	wizardModeCreate monitorWizardMode = "create"
+	wizardModeEdit   monitorWizardMode = "edit"
+)
+
+const (
+	editFieldName           monitorEditField = "name"
+	editFieldTargetAddress  monitorEditField = "target_address"
+	editFieldCondition      monitorEditField = "condition"
+	editFieldThreshold      monitorEditField = "threshold"
+	editFieldInterval       monitorEditField = "interval"
+	editFieldMethod         monitorEditField = "method"
+	editFieldMethodParams   monitorEditField = "method_params"
+	editFieldReturnType     monitorEditField = "return_type"
+	editFieldQueryPlan      monitorEditField = "query_plan"
+	editFieldBalanceToken   monitorEditField = "balance_token"
+	editFieldEventSignature monitorEditField = "event_signature"
+	editFieldEventTopics    monitorEditField = "event_topics"
+	editFieldTxDirection    monitorEditField = "tx_direction"
+	editFieldTxMinValue     monitorEditField = "tx_min_value"
+)
+
 type monitorWizardSession struct {
 	TelegramID int64
 	ChatID     int64
+	Mode       monitorWizardMode
 	Step       monitorWizardStep
 	PresetKind ratePresetKind
+	EditField  monitorEditField
 	Draft      *models.MonitorConfig
+	Original   *models.MonitorConfig
 }
 
 func (b *Bot) startMonitorWizard(chatID int64, user *models.User) {
 	b.setSession(user.TelegramID, &monitorWizardSession{
 		TelegramID: user.TelegramID,
 		ChatID:     chatID,
+		Mode:       wizardModeCreate,
 		Step:       stepMonitorType,
 		Draft: &models.MonitorConfig{
 			UserID:      user.ID,
@@ -72,6 +104,21 @@ func (b *Bot) startMonitorWizard(chatID int64, user *models.User) {
 直接回复类型名称即可。
 如果要创建利率 preset，请先回复“状态”，后续在“合约地址”步骤输入 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。
 发送 /cancel 可随时取消。`)
+}
+
+func (b *Bot) startEditMonitorWizard(chatID int64, user *models.User, config *models.MonitorConfig) {
+	draft := cloneMonitorConfig(config)
+	original := cloneMonitorConfig(config)
+	b.setSession(user.TelegramID, &monitorWizardSession{
+		TelegramID: user.TelegramID,
+		ChatID:     chatID,
+		Mode:       wizardModeEdit,
+		Step:       stepEditField,
+		Draft:      draft,
+		Original:   original,
+	})
+
+	b.sendMessage(chatID, editFieldPrompt(draft))
 }
 
 func (b *Bot) cancelMonitorWizard(telegramID int64) bool {
@@ -137,8 +184,82 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		b.sendMessage(session.ChatID, b.targetAddressPrompt(session.Draft.MonitorType))
 		return nil
 
+	case stepEditField:
+		field, ok := parseEditField(input, session.Draft)
+		if !ok {
+			b.sendMessage(session.ChatID, editFieldPrompt(session.Draft))
+			return nil
+		}
+		session.EditField = field
+		switch field {
+		case editFieldName:
+			session.Step = stepEditName
+			b.sendMessage(session.ChatID, fmt.Sprintf("当前名称：%s\n请输入新的监控名称。", zeroIfEmpty(session.Draft.Name)))
+		case editFieldTargetAddress:
+			session.Step = stepTargetAddress
+			b.sendMessage(session.ChatID, editTargetAddressPrompt(session.Draft))
+		case editFieldCondition:
+			session.Step = stepCondition
+			b.sendMessage(session.ChatID, editConditionPrompt(b.buildConditionPrompt(session.Draft), session.Draft))
+		case editFieldThreshold:
+			condition := models.ThresholdCondition(session.Draft.ThresholdCondition)
+			if session.Draft.ThresholdCondition == "" {
+				b.sendMessage(session.ChatID, "当前监控还未设置条件，请先编辑“条件”。")
+				return nil
+			}
+			if !conditionNeedsValue(condition) {
+				b.sendMessage(session.ChatID, fmt.Sprintf("当前条件为 %s，无需单独设置阈值。", session.Draft.ThresholdCondition))
+				return nil
+			}
+			session.Step = stepThreshold
+			b.sendMessage(session.ChatID, editThresholdPrompt(session.Draft, condition))
+		case editFieldInterval:
+			session.Step = stepInterval
+			b.sendMessage(session.ChatID, fmt.Sprintf("当前检查间隔：%d 秒\n请输入新的检查间隔（秒），最小 30。", session.Draft.CheckInterval))
+		case editFieldMethod:
+			session.Step = stepStateMethod
+			b.sendMessage(session.ChatID, editMethodPrompt(session.Draft))
+		case editFieldMethodParams:
+			session.Step = stepStateParams
+			b.sendMessage(session.ChatID, editMethodParamsPrompt(session.Draft))
+		case editFieldReturnType:
+			session.Step = stepStateReturnType
+			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
+		case editFieldQueryPlan:
+			session.Draft.MethodSignature = ""
+			session.Draft.MethodABI = ""
+			session.Draft.MethodParams = nil
+			session.Step = stepStateQueryPlan
+			b.sendMessage(session.ChatID, editQueryPlanPrompt(session.Draft))
+		case editFieldBalanceToken:
+			session.Step = stepBalanceToken
+			b.sendMessage(session.ChatID, editBalanceTokenPrompt(session.Draft))
+		case editFieldEventSignature:
+			session.Step = stepEventSignature
+			b.sendMessage(session.ChatID, editEventSignaturePrompt(session.Draft, b.eventSignaturePrompt()))
+		case editFieldEventTopics:
+			session.Step = stepEventTopics
+			b.sendMessage(session.ChatID, editEventTopicsPrompt(session.Draft))
+		case editFieldTxDirection:
+			session.Step = stepTxDirection
+			b.sendMessage(session.ChatID, editTxDirectionPrompt(session.Draft))
+		case editFieldTxMinValue:
+			session.Step = stepTxMinValue
+			b.sendMessage(session.ChatID, editTxMinValuePrompt(session.Draft))
+		}
+		return nil
+
+	case stepEditName:
+		name := strings.TrimSpace(input)
+		if name == "" {
+			b.sendMessage(session.ChatID, "监控名称不能为空。")
+			return nil
+		}
+		session.Draft.Name = name
+		return b.finishWizard(session)
+
 	case stepTargetAddress:
-		if session.Draft.MonitorType == string(models.MonitorTypeState) {
+		if session.Mode != wizardModeEdit && session.Draft.MonitorType == string(models.MonitorTypeState) {
 			if presetKind, ok := parseRatePresetKind(input); ok {
 				session.PresetKind = presetKind
 				session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
@@ -179,6 +300,10 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		}
 		session.Draft.TargetAddress = address
 
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
+		}
+
 		switch session.Draft.MonitorType {
 		case string(models.MonitorTypeState):
 			session.Step = stepStateMethod
@@ -214,7 +339,11 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			session.Draft.MethodParams = nil
 			session.Draft.QueryPlan = ""
 			session.Step = stepStateQueryPlan
-			b.sendMessage(session.ChatID, advancedQueryPlanPrompt())
+			if session.Mode == wizardModeEdit {
+				b.sendMessage(session.ChatID, editQueryPlanPrompt(session.Draft))
+			} else {
+				b.sendMessage(session.ChatID, advancedQueryPlanPrompt())
+			}
 			return nil
 		}
 
@@ -224,8 +353,14 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.MethodSignature = methodSignature
+		session.Draft.MethodABI = ""
+		session.Draft.QueryPlan = ""
 		session.Step = stepStateParams
-		b.sendMessage(session.ChatID, "请输入方法参数 JSON 数组；无参数请回复 []。示例：[42] 或 [\"0xabc...\"]")
+		if session.Mode == wizardModeEdit {
+			b.sendMessage(session.ChatID, editMethodParamsPrompt(session.Draft))
+		} else {
+			b.sendMessage(session.ChatID, "请输入方法参数 JSON 数组；无参数请回复 []。示例：[42] 或 [\"0xabc...\"]")
+		}
 		return nil
 
 	case stepMorphoMarketID:
@@ -291,8 +426,15 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.QueryPlan = queryPlan
+		session.Draft.MethodSignature = ""
+		session.Draft.MethodABI = ""
+		session.Draft.MethodParams = nil
 		session.Step = stepStateReturnType
-		b.sendMessage(session.ChatID, "请输入最终结果的返回值类型，例如 uint256、string、bool、address。")
+		if session.Mode == wizardModeEdit {
+			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
+		} else {
+			b.sendMessage(session.ChatID, "请输入最终结果的返回值类型，例如 uint256、string、bool、address。")
+		}
 		return nil
 
 	case stepStateParams:
@@ -302,8 +444,15 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.MethodParams = params
+		if session.Mode == wizardModeEdit && session.EditField == editFieldMethodParams {
+			return b.finishWizard(session)
+		}
 		session.Step = stepStateReturnType
-		b.sendMessage(session.ChatID, "请输入返回值类型，例如 uint256、string、bool、address。")
+		if session.Mode == wizardModeEdit {
+			b.sendMessage(session.ChatID, editReturnTypePrompt(session.Draft))
+		} else {
+			b.sendMessage(session.ChatID, "请输入返回值类型，例如 uint256、string、bool、address。")
+		}
 		return nil
 
 	case stepStateReturnType:
@@ -313,6 +462,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.ReturnType = returnType
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
+		}
 		session.Step = stepCondition
 		b.sendMessage(session.ChatID, b.buildConditionPrompt(session.Draft))
 		return nil
@@ -327,6 +479,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 				return nil
 			}
 			session.Draft.TokenAddress = tokenAddress
+		}
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
 		}
 		session.Step = stepCondition
 		b.sendMessage(session.ChatID, b.buildConditionPrompt(session.Draft))
@@ -350,6 +505,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.EventTopics = topics
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
+		}
 		session.Step = stepInterval
 		b.sendMessage(session.ChatID, "请输入检查间隔（秒），最小 30。")
 		return nil
@@ -361,6 +519,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.TxDirection = direction
+		if session.Mode == wizardModeEdit && session.EditField == editFieldTxDirection {
+			return b.finishWizard(session)
+		}
 		session.Step = stepTxMinValue
 		b.sendMessage(session.ChatID, "请输入最小交易金额（Wei），不限制请回复 0。")
 		return nil
@@ -372,6 +533,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			return nil
 		}
 		session.Draft.MinValue = minValue
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
+		}
 		session.Step = stepInterval
 		b.sendMessage(session.ChatID, "请输入检查间隔（秒），最小 30。")
 		return nil
@@ -379,23 +543,38 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepCondition:
 		condition, ok := parseCondition(input)
 		if !ok {
-			b.sendMessage(session.ChatID, b.buildConditionPrompt(session.Draft))
+			prompt := b.buildConditionPrompt(session.Draft)
+			if session.Mode == wizardModeEdit {
+				prompt = editConditionPrompt(prompt, session.Draft)
+			}
+			b.sendMessage(session.ChatID, prompt)
 			return nil
 		}
 		session.Draft.ThresholdCondition = string(condition)
+		clearConditionTargets(session.Draft)
 		if !conditionNeedsValue(condition) {
+			if session.Mode == wizardModeEdit {
+				return b.finishWizard(session)
+			}
 			session.Step = stepInterval
 			b.sendMessage(session.ChatID, "请输入检查间隔（秒），最小 30。")
 			return nil
 		}
 		session.Step = stepThreshold
-		b.sendMessage(session.ChatID, thresholdPrompt(session.Draft, condition))
+		prompt := thresholdPrompt(session.Draft, condition)
+		if session.Mode == wizardModeEdit {
+			prompt = editThresholdPrompt(session.Draft, condition)
+		}
+		b.sendMessage(session.ChatID, prompt)
 		return nil
 
 	case stepThreshold:
 		if err := applyThresholdInput(session.Draft, input); err != nil {
 			b.sendMessage(session.ChatID, err.Error())
 			return nil
+		}
+		if session.Mode == wizardModeEdit {
+			return b.finishWizard(session)
 		}
 		session.Step = stepInterval
 		b.sendMessage(session.ChatID, "请输入检查间隔（秒），最小 30。")
@@ -433,13 +612,24 @@ func (b *Bot) finishWizard(session *monitorWizardSession) error {
 		config.MethodABI = methodABI
 	}
 
+	if session.Mode == wizardModeEdit {
+		if err := b.updateEditedMonitor(config, session.Original); err != nil {
+			return err
+		}
+		b.clearSession(session.TelegramID)
+		b.sendMessage(session.ChatID, formatEditSummary(config, chain))
+		return nil
+	}
+
 	if err := b.storage.CreateMonitorConfig(config); err != nil {
 		return fmt.Errorf("保存监控失败: %w", err)
 	}
 
-	if err := b.monitorMgr.AddMonitor(config); err != nil {
-		_ = b.storage.DeleteMonitorConfig(config.ID)
-		return fmt.Errorf("启动监控失败: %w", err)
+	if b.monitorMgr != nil {
+		if err := b.monitorMgr.AddMonitor(config); err != nil {
+			_ = b.storage.DeleteMonitorConfig(config.ID)
+			return fmt.Errorf("启动监控失败: %w", err)
+		}
 	}
 
 	b.clearSession(session.TelegramID)
@@ -900,6 +1090,378 @@ func defaultMonitorName(config *models.MonitorConfig, chain *models.Chain) strin
 	}
 }
 
+func parseEditField(input string, config *models.MonitorConfig) (monitorEditField, bool) {
+	switch strings.ToLower(strings.TrimSpace(input)) {
+	case "name", "名称":
+		return editFieldName, true
+	case "address", "target", "target_address", "地址", "目标地址":
+		return editFieldTargetAddress, true
+	case "condition", "条件":
+		return editFieldCondition, supportsConditionEditing(config)
+	case "threshold", "阈值", "比较值":
+		return editFieldThreshold, supportsConditionEditing(config)
+	case "interval", "间隔", "检查间隔":
+		return editFieldInterval, true
+	case "method", "方法", "方法签名":
+		return editFieldMethod, config.MonitorType == string(models.MonitorTypeState)
+	case "params", "参数", "method_params", "方法参数":
+		return editFieldMethodParams, supportsMethodParamsEditing(config)
+	case "return", "return_type", "返回", "返回类型":
+		return editFieldReturnType, config.MonitorType == string(models.MonitorTypeState)
+	case "query_plan", "query plan", "查询方案", "高级查询":
+		return editFieldQueryPlan, config.MonitorType == string(models.MonitorTypeState)
+	case "asset", "token", "资产", "代币":
+		return editFieldBalanceToken, config.MonitorType == string(models.MonitorTypeBalance)
+	case "event", "事件", "事件签名", "event_signature":
+		return editFieldEventSignature, config.MonitorType == string(models.MonitorTypeEvent)
+	case "topic", "topics", "事件topics", "过滤器":
+		return editFieldEventTopics, config.MonitorType == string(models.MonitorTypeEvent)
+	case "direction", "方向":
+		return editFieldTxDirection, config.MonitorType == string(models.MonitorTypeTransaction)
+	case "min_value", "最小金额", "金额":
+		return editFieldTxMinValue, config.MonitorType == string(models.MonitorTypeTransaction)
+	default:
+		return "", false
+	}
+}
+
+func supportsConditionEditing(config *models.MonitorConfig) bool {
+	return config.MonitorType == string(models.MonitorTypeState) || config.MonitorType == string(models.MonitorTypeBalance)
+}
+
+func supportsMethodParamsEditing(config *models.MonitorConfig) bool {
+	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != ""
+}
+
+func editFieldPrompt(config *models.MonitorConfig) string {
+	labels := editableFieldLabels(config)
+	lines := []string{
+		fmt.Sprintf("✏️ 开始编辑监控 #%d", config.ID),
+		"",
+		fmt.Sprintf("名称: %s", config.Name),
+		fmt.Sprintf("目标: %s", config.TargetAddress),
+	}
+
+	switch config.MonitorType {
+	case string(models.MonitorTypeState):
+		if strings.TrimSpace(config.QueryPlan) != "" {
+			lines = append(lines, fmt.Sprintf("当前查询方案: %s", config.QueryPlanSummaryLabel()))
+		} else {
+			lines = append(lines,
+				fmt.Sprintf("当前方法: %s", zeroIfEmpty(config.MethodSignature)),
+				fmt.Sprintf("当前参数: %s", currentMethodParamsSummary(config)),
+			)
+		}
+		lines = append(lines, fmt.Sprintf("当前返回类型: %s", zeroIfEmpty(config.ReturnType)))
+	case string(models.MonitorTypeBalance):
+		lines = append(lines, fmt.Sprintf("当前资产: %s", currentBalanceAssetSummary(config)))
+	case string(models.MonitorTypeEvent):
+		lines = append(lines,
+			fmt.Sprintf("当前事件: %s", zeroIfEmpty(config.EventSignature)),
+			fmt.Sprintf("当前 topics: %s", currentEventTopicsSummary(config)),
+		)
+	case string(models.MonitorTypeTransaction):
+		lines = append(lines,
+			fmt.Sprintf("当前方向: %s", zeroIfEmpty(string(config.TxDirection))),
+			fmt.Sprintf("当前最小金额: %s Wei", zeroIfEmpty(config.MinValue)),
+		)
+	}
+
+	if supportsConditionEditing(config) {
+		lines = append(lines,
+			fmt.Sprintf("当前条件: %s", currentConditionSummary(config)),
+			fmt.Sprintf("当前阈值: %s", currentThresholdSummary(config)),
+		)
+	}
+
+	lines = append(lines, fmt.Sprintf("当前间隔: %d 秒", config.CheckInterval), "", "可编辑项：")
+	for _, label := range labels {
+		lines = append(lines, "- "+label)
+	}
+	lines = append(lines,
+		"",
+		fmt.Sprintf("直接回复项目名称即可，例如：%s", strings.Join(labels, " / ")),
+		"发送 /cancel 可随时取消。",
+	)
+
+	return strings.Join(lines, "\n")
+}
+
+func editableFieldLabels(config *models.MonitorConfig) []string {
+	labels := []string{"名称", "目标地址"}
+
+	switch config.MonitorType {
+	case string(models.MonitorTypeState):
+		labels = append(labels, "方法", "返回类型", "查询方案")
+		if supportsMethodParamsEditing(config) || strings.TrimSpace(config.QueryPlan) == "" {
+			labels = append(labels, "参数")
+		}
+		labels = append(labels, "条件", "阈值")
+	case string(models.MonitorTypeBalance):
+		labels = append(labels, "资产", "条件", "阈值")
+	case string(models.MonitorTypeEvent):
+		labels = append(labels, "事件", "topics")
+	case string(models.MonitorTypeTransaction):
+		labels = append(labels, "方向", "最小金额")
+	}
+
+	labels = append(labels, "间隔")
+	return labels
+}
+
+func editTargetAddressPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前目标地址：%s\n%s", config.TargetAddress, targetAddressEditPrompt(config))
+}
+
+func targetAddressEditPrompt(config *models.MonitorConfig) string {
+	switch config.MonitorType {
+	case string(models.MonitorTypeTransaction), string(models.MonitorTypeBalance):
+		return "请输入新的钱包地址。"
+	case string(models.MonitorTypeState):
+		return "请输入新的合约地址。"
+	default:
+		return "请输入新的合约地址。"
+	}
+}
+
+func editConditionPrompt(base string, config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前条件: %s\n%s", currentConditionSummary(config), base)
+}
+
+func editThresholdPrompt(config *models.MonitorConfig, condition models.ThresholdCondition) string {
+	return fmt.Sprintf("当前条件: %s\n当前阈值: %s\n%s", currentConditionSummary(config), currentThresholdSummary(config), thresholdPrompt(config, condition))
+}
+
+func editMethodPrompt(config *models.MonitorConfig) string {
+	current := zeroIfEmpty(config.MethodSignature)
+	if strings.TrimSpace(config.QueryPlan) != "" {
+		current = "当前为 query_plan 监控，输入普通方法后会切换为单方法查询"
+	}
+	return fmt.Sprintf("当前方法: %s\n请输入新的方法签名，例如 totalSupply()、balanceOf(address)、owner()。\n如需切换为高级多步查询，请回复 advanced。", current)
+}
+
+func editMethodParamsPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前参数: %s\n请输入新的方法参数 JSON 数组；无参数请回复 []。示例：[42] 或 [\"0xabc...\"]", currentMethodParamsSummary(config))
+}
+
+func editReturnTypePrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前返回类型: %s\n请输入新的返回值类型，例如 uint256、string、bool、address。", zeroIfEmpty(config.ReturnType))
+}
+
+func editQueryPlanPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前查询方案: %s\n%s", currentQueryPlanSummary(config), advancedQueryPlanPrompt())
+}
+
+func editBalanceTokenPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前资产: %s\n请输入新的代币合约地址；如果要监控原生币余额，请回复 native。", currentBalanceAssetSummary(config))
+}
+
+func editEventSignaturePrompt(config *models.MonitorConfig, base string) string {
+	return fmt.Sprintf("当前事件: %s\n%s", zeroIfEmpty(config.EventSignature), base)
+}
+
+func editEventTopicsPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前 topics: %s\n如需 topic 过滤，请输入 JSON 数组；跳过请回复 []。示例：[\"0x000...\"]", currentEventTopicsSummary(config))
+}
+
+func editTxDirectionPrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前方向: %s\n请输入新的交易方向：in / out / both。", zeroIfEmpty(string(config.TxDirection)))
+}
+
+func editTxMinValuePrompt(config *models.MonitorConfig) string {
+	return fmt.Sprintf("当前最小金额: %s Wei\n请输入新的最小交易金额（Wei），不限制请回复 0。", zeroIfEmpty(config.MinValue))
+}
+
+func currentMethodParamsSummary(config *models.MonitorConfig) string {
+	if len(config.MethodParams) == 0 {
+		return "[]"
+	}
+	data, err := json.Marshal(config.MethodParams)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
+func currentQueryPlanSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.QueryPlan) == "" {
+		return "未设置"
+	}
+	label := config.QueryPlanSummaryLabel()
+	if label == "advanced multi-call" {
+		return "advanced multi-call"
+	}
+	return label
+}
+
+func currentBalanceAssetSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.TokenAddress) == "" {
+		return "原生币"
+	}
+	return config.TokenAddress
+}
+
+func currentEventTopicsSummary(config *models.MonitorConfig) string {
+	if len(config.EventTopics) == 0 {
+		return "[]"
+	}
+	data, err := json.Marshal(config.EventTopics)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
+func currentConditionSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.ThresholdCondition) == "" {
+		return "未设置"
+	}
+	return monitorConditionSummary(config)
+}
+
+func currentThresholdSummary(config *models.MonitorConfig) string {
+	if strings.TrimSpace(config.ThresholdCondition) == "" {
+		return "未设置"
+	}
+	if config.ThresholdCondition == string(models.ThresholdNotEquals) {
+		return "无需阈值"
+	}
+	if value := conditionTargetValue(config); strings.TrimSpace(value) != "" {
+		return value
+	}
+	return "未设置"
+}
+
+func clearConditionTargets(config *models.MonitorConfig) {
+	config.BalanceThreshold = ""
+	config.ExpectedValue = ""
+}
+
+func conditionTargetValue(config *models.MonitorConfig) string {
+	condition := strings.TrimSpace(config.ThresholdCondition)
+	if condition == "" {
+		return ""
+	}
+	if condition == string(models.ThresholdNotEquals) {
+		return ""
+	}
+	if condition == string(models.ThresholdContains) {
+		return config.ExpectedValue
+	}
+	if condition == string(models.ThresholdEquals) {
+		if isNumericType(conditionReturnType(config)) && config.MonitorType != string(models.MonitorTypeState) {
+			return config.BalanceThreshold
+		}
+		if isNumericType(conditionReturnType(config)) && config.MonitorType == string(models.MonitorTypeState) {
+			return config.ExpectedValue
+		}
+		return config.ExpectedValue
+	}
+	return config.BalanceThreshold
+}
+
+func cloneMonitorConfig(src *models.MonitorConfig) *models.MonitorConfig {
+	if src == nil {
+		return nil
+	}
+	clone := *src
+	if src.EventTopics != nil {
+		clone.EventTopics = append([]string(nil), src.EventTopics...)
+	}
+	if src.MethodParams != nil {
+		clone.MethodParams = append([]interface{}(nil), src.MethodParams...)
+	}
+	if src.LastQueryAt != nil {
+		timestamp := *src.LastQueryAt
+		clone.LastQueryAt = &timestamp
+	}
+	return &clone
+}
+
+func (b *Bot) updateEditedMonitor(config *models.MonitorConfig, original *models.MonitorConfig) error {
+	previous := cloneMonitorConfig(original)
+	if previous == nil {
+		return fmt.Errorf("原始监控配置不存在")
+	}
+
+	hadRuntime := false
+	if b.monitorMgr != nil {
+		if _, exists := b.monitorMgr.GetMonitor(config.ID); exists {
+			hadRuntime = true
+			if err := b.monitorMgr.RemoveMonitor(config.ID); err != nil {
+				return fmt.Errorf("停止旧监控失败: %w", err)
+			}
+		}
+	}
+
+	if err := b.storage.UpdateMonitorConfig(config); err != nil {
+		if hadRuntime && previous.IsActive && b.monitorMgr != nil {
+			_ = b.monitorMgr.AddMonitor(cloneMonitorConfig(previous))
+		}
+		return fmt.Errorf("更新监控失败: %w", err)
+	}
+
+	if config.IsActive && b.monitorMgr != nil {
+		if err := b.monitorMgr.AddMonitor(config); err != nil {
+			_ = b.storage.UpdateMonitorConfig(previous)
+			if hadRuntime && previous.IsActive {
+				_ = b.monitorMgr.AddMonitor(cloneMonitorConfig(previous))
+			}
+			return fmt.Errorf("重载监控失败: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func formatEditSummary(config *models.MonitorConfig, chain *models.Chain) string {
+	lines := []string{
+		"✅ 监控更新成功",
+		"",
+		fmt.Sprintf("ID: %d", config.ID),
+		fmt.Sprintf("名称: %s", config.Name),
+		fmt.Sprintf("类型: %s", monitorTypeLabel(config.MonitorType)),
+		fmt.Sprintf("链: %s (%d)", chain.Name, chain.ChainID),
+		fmt.Sprintf("目标: %s", config.TargetAddress),
+	}
+
+	switch config.MonitorType {
+	case string(models.MonitorTypeState):
+		if strings.TrimSpace(config.QueryPlan) != "" {
+			lines = append(lines, fmt.Sprintf("查询方案: %s", queryPlanSummaryLabel(config)))
+		} else {
+			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
+		}
+		lines = append(lines, fmt.Sprintf("返回类型: %s", config.ReturnType))
+	case string(models.MonitorTypeBalance):
+		if config.TokenAddress == "" {
+			lines = append(lines, "资产: 原生币")
+		} else {
+			lines = append(lines, fmt.Sprintf("代币: %s", config.TokenAddress))
+		}
+	case string(models.MonitorTypeEvent):
+		lines = append(lines, fmt.Sprintf("事件: %s", config.EventSignature))
+		if len(config.EventTopics) > 0 {
+			lines = append(lines, fmt.Sprintf("topics: %s", currentEventTopicsSummary(config)))
+		}
+	case string(models.MonitorTypeTransaction):
+		lines = append(lines,
+			fmt.Sprintf("方向: %s", config.TxDirection),
+			fmt.Sprintf("最小金额: %s Wei", zeroIfEmpty(config.MinValue)),
+		)
+	}
+
+	if config.ThresholdCondition != "" {
+		lines = append(lines, fmt.Sprintf("条件: %s", monitorConditionSummary(config)))
+	}
+	lines = append(lines,
+		fmt.Sprintf("检查间隔: %d 秒", config.CheckInterval),
+		fmt.Sprintf("详情: /monitor %d", config.ID),
+	)
+
+	return strings.Join(lines, "\n")
+}
+
 func formatCreationSummary(config *models.MonitorConfig, chain *models.Chain) string {
 	lines := []string{
 		"✅ 监控创建成功",
@@ -966,7 +1528,11 @@ func monitorConditionSummary(config *models.MonitorConfig) string {
 	case string(models.ThresholdNotEquals):
 		return "not_equals"
 	case string(models.ThresholdEquals), string(models.ThresholdContains):
-		return fmt.Sprintf("%s %s", config.ThresholdCondition, zeroIfEmpty(config.ExpectedValue))
+		value := conditionTargetValue(config)
+		if strings.TrimSpace(value) == "" {
+			return config.ThresholdCondition
+		}
+		return fmt.Sprintf("%s %s", config.ThresholdCondition, value)
 	default:
 		if config.BalanceThreshold == "" {
 			return config.ThresholdCondition

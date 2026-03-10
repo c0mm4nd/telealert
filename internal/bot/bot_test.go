@@ -36,7 +36,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"/mymonitors", "/monitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/recentalerts [n]", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
+		for _, want := range []string{"/mymonitors", "/monitor <id>", "/editmonitor <id>", "/pausemonitor <id>", "/resumemonitor <id>", "/deletemonitor <id>", "/recentalerts [n]", "/newmonitor", "/cancel", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
 			}
@@ -186,7 +186,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("mymonitors", func(t *testing.T) {
 		message := bot.handleMyMonitors(user)
-		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 1 次", "最近错误: 无", "最近错误: rpc timeout example"} {
+		for _, want := range []string{"AAVE 存款利率预设", "Vitalik 余额", "Ethereum", "详情: /monitor " + fmt.Sprint(presetConfig.ID), "编辑: /editmonitor " + fmt.Sprint(presetConfig.ID), "详情: /monitor " + fmt.Sprint(basicConfig.ID), "当前值:", "上次查询:", "上次触发:", "已查询: 7 次", "已触发: 2 次", "已查询: 3 次", "已触发: 1 次", "最近错误: 无", "最近错误: rpc timeout example"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("my monitors output missing %q: %s", want, message)
 			}
@@ -195,7 +195,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("monitor detail", func(t *testing.T) {
 		message := bot.handleMonitorDetail(user, fmt.Sprint(presetConfig.ID))
-		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前值:", "已触发: 2 次", "最近错误: 无", "操作: /pausemonitor", "最近告警：", "second alert", "test alert"} {
+		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前值:", "已触发: 2 次", "最近错误: 无", "操作: /editmonitor", "最近告警：", "second alert", "test alert"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("monitor detail output missing %q: %s", want, message)
 			}
@@ -235,6 +235,287 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 		IsActive:           true,
 	}
 	mustCreateMonitorConfig(t, db, lifecycleConfig)
+
+	rawStateConfig := &models.MonitorConfig{
+		UserID:             user.ID,
+		ChainID:            eth.ChainID,
+		MonitorType:        string(models.MonitorTypeState),
+		Name:               "USDC Raw State",
+		TargetAddress:      "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+		MethodSignature:    "totalSupply()",
+		ReturnType:         "uint256",
+		ThresholdCondition: string(models.ThresholdAbove),
+		BalanceThreshold:   "1",
+		CheckInterval:      60,
+		IsActive:           true,
+	}
+	mustCreateMonitorConfig(t, db, rawStateConfig)
+
+	eventConfig := &models.MonitorConfig{
+		UserID:         user.ID,
+		ChainID:        eth.ChainID,
+		MonitorType:    string(models.MonitorTypeEvent),
+		Name:           "USDC Transfer Event",
+		TargetAddress:  "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+		EventSignature: "Transfer(address,address,uint256)",
+		CheckInterval:  60,
+		IsActive:       true,
+	}
+	mustCreateMonitorConfig(t, db, eventConfig)
+
+	txConfig := &models.MonitorConfig{
+		UserID:        user.ID,
+		ChainID:       eth.ChainID,
+		MonitorType:   string(models.MonitorTypeTransaction),
+		Name:          "Vitalik Tx",
+		TargetAddress: "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+		TxDirection:   models.TxDirectionBoth,
+		MinValue:      "0",
+		CheckInterval: 60,
+		IsActive:      true,
+	}
+	mustCreateMonitorConfig(t, db, txConfig)
+
+	t.Run("edit monitor invalid usage", func(t *testing.T) {
+		for _, raw := range []string{"", "abc", "-1"} {
+			message, started := bot.handleEditMonitor(0, user, raw)
+			if started {
+				t.Fatalf("expected invalid edit usage to not start session for %q", raw)
+			}
+			if !strings.Contains(message, "用法：/editmonitor <id>") && !strings.Contains(message, "监控 ID 必须是正整数") {
+				t.Fatalf("unexpected edit usage output for %q: %s", raw, message)
+			}
+		}
+	})
+
+	otherUser := testutil.SeedUser(t, db, 20002)
+
+	t.Run("edit monitor unauthorized", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, otherUser, fmt.Sprint(presetConfig.ID))
+		if started {
+			t.Fatalf("expected unauthorized edit to not start session")
+		}
+		if !strings.Contains(message, "未找到该监控，或你无权操作。") {
+			t.Fatalf("unexpected unauthorized edit output: %s", message)
+		}
+	})
+
+	t.Run("edit monitor threshold", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(presetConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected edit session to exist")
+		}
+		if session.Mode != wizardModeEdit || session.Step != stepEditField {
+			t.Fatalf("unexpected edit session state: %+v", session)
+		}
+		if err := bot.advanceWizard(session, "阈值"); err != nil {
+			t.Fatalf("select edit threshold field: %v", err)
+		}
+		if session.Step != stepThreshold {
+			t.Fatalf("expected threshold step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "42"); err != nil {
+			t.Fatalf("apply edited threshold: %v", err)
+		}
+		if _, exists := bot.getSession(user.TelegramID); exists {
+			t.Fatalf("expected edit session to be cleared after threshold update")
+		}
+		persisted, err := db.GetMonitorConfig(presetConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited preset monitor: %v", err)
+		}
+		if persisted == nil || persisted.BalanceThreshold != "42" {
+			t.Fatalf("expected edited threshold to persist, got %#v", persisted)
+		}
+		if persisted.ThresholdCondition != string(models.ThresholdAbove) {
+			t.Fatalf("expected threshold condition to remain unchanged, got %s", persisted.ThresholdCondition)
+		}
+		if _, exists := monitorMgr.GetMonitor(presetConfig.ID); !exists {
+			t.Fatalf("expected edited preset monitor to be loaded in manager")
+		}
+	})
+
+	t.Run("edit monitor interval", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(presetConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected interval edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected interval edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "间隔"); err != nil {
+			t.Fatalf("select edit interval field: %v", err)
+		}
+		if session.Step != stepInterval {
+			t.Fatalf("expected interval step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "120"); err != nil {
+			t.Fatalf("apply edited interval: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(presetConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited interval monitor: %v", err)
+		}
+		if persisted == nil || persisted.CheckInterval != 120 {
+			t.Fatalf("expected edited interval to persist, got %#v", persisted)
+		}
+	})
+
+	t.Run("edit state method", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(rawStateConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected state method edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected state method edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "方法"); err != nil {
+			t.Fatalf("select edit method field: %v", err)
+		}
+		if session.Step != stepStateMethod {
+			t.Fatalf("expected state method step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "decimals()"); err != nil {
+			t.Fatalf("set edited method: %v", err)
+		}
+		if session.Step != stepStateParams {
+			t.Fatalf("expected params step after method edit, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "[]"); err != nil {
+			t.Fatalf("set edited method params: %v", err)
+		}
+		if session.Step != stepStateReturnType {
+			t.Fatalf("expected return type step after params edit, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "uint8"); err != nil {
+			t.Fatalf("set edited return type: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(rawStateConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited raw state monitor: %v", err)
+		}
+		if persisted == nil || persisted.MethodSignature != "decimals()" || persisted.ReturnType != "uint8" {
+			t.Fatalf("expected method/return type updated, got %#v", persisted)
+		}
+		if persisted.MethodABI == "" {
+			t.Fatalf("expected method ABI to be rebuilt")
+		}
+		if _, exists := monitorMgr.GetMonitor(rawStateConfig.ID); !exists {
+			t.Fatalf("expected edited raw state monitor to be loaded in manager")
+		}
+	})
+
+	t.Run("edit balance asset", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(basicConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected balance asset edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected balance asset edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "资产"); err != nil {
+			t.Fatalf("select asset field: %v", err)
+		}
+		if session.Step != stepBalanceToken {
+			t.Fatalf("expected balance token step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"); err != nil {
+			t.Fatalf("set balance asset token: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(basicConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited balance monitor: %v", err)
+		}
+		if persisted == nil || !strings.EqualFold(persisted.TokenAddress, "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48") {
+			t.Fatalf("expected token address to persist, got %#v", persisted)
+		}
+	})
+
+	t.Run("edit event topics", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(eventConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected event topics edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected event topics edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "topics"); err != nil {
+			t.Fatalf("select topics field: %v", err)
+		}
+		if session.Step != stepEventTopics {
+			t.Fatalf("expected event topics step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "[\"0x0000000000000000000000000000000000000000000000000000000000000001\"]"); err != nil {
+			t.Fatalf("set event topics: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(eventConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited event monitor: %v", err)
+		}
+		if persisted == nil || len(persisted.EventTopics) != 1 || persisted.EventTopics[0] != "0x0000000000000000000000000000000000000000000000000000000000000001" {
+			t.Fatalf("expected event topics updated, got %#v", persisted)
+		}
+	})
+
+	t.Run("edit transaction fields", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(txConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected tx direction edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected tx direction edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "方向"); err != nil {
+			t.Fatalf("select tx direction field: %v", err)
+		}
+		if session.Step != stepTxDirection {
+			t.Fatalf("expected tx direction step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "in"); err != nil {
+			t.Fatalf("set tx direction: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(txConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited tx monitor after direction: %v", err)
+		}
+		if persisted == nil || persisted.TxDirection != models.TxDirectionIn {
+			t.Fatalf("expected tx direction updated, got %#v", persisted)
+		}
+
+		message, started = bot.handleEditMonitor(0, user, fmt.Sprint(txConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected tx min value edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok = bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected tx min value edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "最小金额"); err != nil {
+			t.Fatalf("select tx min value field: %v", err)
+		}
+		if session.Step != stepTxMinValue {
+			t.Fatalf("expected tx min value step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "100"); err != nil {
+			t.Fatalf("set tx min value: %v", err)
+		}
+		persisted, err = db.GetMonitorConfig(txConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited tx monitor after min value: %v", err)
+		}
+		if persisted == nil || persisted.MinValue != "100" {
+			t.Fatalf("expected tx min value updated, got %#v", persisted)
+		}
+	})
 
 	t.Run("pause monitor", func(t *testing.T) {
 		message := bot.handlePauseMonitor(user, fmt.Sprint(lifecycleConfig.ID))
