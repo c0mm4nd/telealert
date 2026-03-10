@@ -72,14 +72,15 @@ const (
 )
 
 type monitorWizardSession struct {
-	TelegramID int64
-	ChatID     int64
-	Mode       monitorWizardMode
-	Step       monitorWizardStep
-	PresetKind ratePresetKind
-	EditField  monitorEditField
-	Draft      *models.MonitorConfig
-	Original   *models.MonitorConfig
+	TelegramID    int64
+	ChatID        int64
+	Mode          monitorWizardMode
+	Step          monitorWizardStep
+	PresetKind    ratePresetKind
+	DEXPresetKind dexPresetKind
+	EditField     monitorEditField
+	Draft         *models.MonitorConfig
+	Original      *models.MonitorConfig
 }
 
 const (
@@ -257,13 +258,14 @@ func monitorTypePrompt() string {
 	return `🛠️ 开始创建监控
 
 请选择监控类型：
-- 状态（支持利率 preset）
+- 状态（支持利率 / DEX Pool 价格 preset）
 - 余额
 - 事件
-- 交易
+- 交易（支持 DEX Pool 交易 preset）
 
 可直接点击下面按钮，或回复类型名称。
 如果要创建利率 preset，请先选择“状态”，后续在“合约地址”步骤输入 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。
+如果要创建 DEX Pool preset，可在“合约地址”步骤输入 uniswap / pancake / curve / fluid / balancer，或在“交易”监控里输入 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx。
 可随时点击“取消”按钮结束当前操作。`
 }
 
@@ -475,6 +477,18 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 					b.sendMessage(session.ChatID, fmt.Sprintf("切换链后重建 preset 失败：%v", err))
 					return nil
 				}
+			} else if dexPresetKind, ok := detectDEXPresetKind(session.Draft); ok {
+				presetArg, ok := extractDEXPresetArg(previous)
+				if !ok {
+					session.Draft = previous
+					b.sendMessage(session.ChatID, "读取当前 DEX preset 参数失败，请先检查监控配置。")
+					return nil
+				}
+				if err := rebuildDEXPresetConfig(session.Draft, dexPresetKind, presetArg); err != nil {
+					session.Draft = previous
+					b.sendMessage(session.ChatID, fmt.Sprintf("切换链后重建 DEX preset 失败：%v", err))
+					return nil
+				}
 			}
 			return b.finishWizard(session)
 		}
@@ -510,17 +524,24 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			session.Step = stepTargetAddress
 			b.sendMessage(session.ChatID, editTargetAddressPrompt(session.Draft))
 		case editFieldPresetArg:
-			presetKind, ok := detectRatePresetKind(session.Draft)
-			if !ok {
-				b.sendMessage(session.ChatID, "当前监控不是可识别的 preset。")
+			session.Step = stepProtocolPresetArg
+			if presetKind, ok := detectRatePresetKind(session.Draft); ok {
+				session.PresetKind = presetKind
+				session.DEXPresetKind = ""
+				if isMorphoPresetKind(presetKind) {
+					session.Step = stepMorphoMarketID
+				}
+				b.sendMessage(session.ChatID, editStatePresetArgPrompt(session.Draft))
 				return nil
 			}
-			session.PresetKind = presetKind
-			session.Step = stepProtocolPresetArg
-			if isMorphoPresetKind(presetKind) {
-				session.Step = stepMorphoMarketID
+			if dexPresetKind, ok := detectDEXPresetKind(session.Draft); ok {
+				session.PresetKind = ""
+				session.DEXPresetKind = dexPresetKind
+				b.sendMessage(session.ChatID, editStatePresetArgPrompt(session.Draft))
+				return nil
 			}
-			b.sendMessage(session.ChatID, editPresetArgPrompt(session.Draft, presetKind))
+			b.sendMessage(session.ChatID, "当前监控不是可识别的 preset。")
+			return nil
 		case editFieldCondition:
 			session.Step = stepCondition
 			b.sendConditionPrompt(session.ChatID, editConditionPrompt(b.buildConditionPrompt(session.Draft), session.Draft), session.Draft)
@@ -582,37 +603,62 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		return b.finishWizard(session)
 
 	case stepTargetAddress:
-		if session.Mode != wizardModeEdit && session.Draft.MonitorType == string(models.MonitorTypeState) {
-			if presetKind, ok := parseRatePresetKind(input); ok {
-				session.PresetKind = presetKind
-				session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
-				session.Draft.MethodABI = ""
-				session.Draft.MethodParams = nil
-				session.Draft.QueryPlan = ""
-				session.Draft.ReturnType = ""
-
-				if isMorphoPresetKind(presetKind) {
-					morphoAddress, ok := contract.MorphoCoreAddress(session.Draft.ChainID)
-					if !ok {
-						b.sendMessage(session.ChatID, "当前仅支持 Ethereum / Base 的 Morpho 利率预设。")
-						return nil
-					}
-
-					session.Draft.TargetAddress = morphoAddress
-					if presetKind == ratePresetMorpho {
-						session.Step = stepMorphoMode
-						b.sendMorphoModePrompt(session.ChatID)
-						return nil
-					}
-					session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
-					session.Step = stepMorphoMarketID
-					b.sendMessage(session.ChatID, morphoMarketIDPrompt(presetKind))
+		if session.Mode != wizardModeEdit {
+			switch session.Draft.MonitorType {
+			case string(models.MonitorTypeState):
+				if dexPresetKind, ok := parseDEXPresetKind(session.Draft.MonitorType, input); ok {
+					session.PresetKind = ""
+					session.DEXPresetKind = dexPresetKind
+					session.Draft.MethodSignature = dexPresetMethodSignature(dexPresetKind)
+					session.Draft.MethodABI = ""
+					session.Draft.MethodParams = nil
+					session.Draft.QueryPlan = ""
+					session.Draft.ReturnType = ""
+					session.Step = stepProtocolPresetArg
+					b.sendMessage(session.ChatID, dexPresetPrompt(dexPresetKind))
 					return nil
 				}
 
-				session.Step = stepProtocolPresetArg
-				b.sendMessage(session.ChatID, ratePresetPrompt(presetKind))
-				return nil
+				if presetKind, ok := parseRatePresetKind(input); ok {
+					session.DEXPresetKind = ""
+					session.PresetKind = presetKind
+					session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
+					session.Draft.MethodABI = ""
+					session.Draft.MethodParams = nil
+					session.Draft.QueryPlan = ""
+					session.Draft.ReturnType = ""
+
+					if isMorphoPresetKind(presetKind) {
+						morphoAddress, ok := contract.MorphoCoreAddress(session.Draft.ChainID)
+						if !ok {
+							b.sendMessage(session.ChatID, "当前仅支持 Ethereum / Base 的 Morpho 利率预设。")
+							return nil
+						}
+
+						session.Draft.TargetAddress = morphoAddress
+						if presetKind == ratePresetMorpho {
+							session.Step = stepMorphoMode
+							b.sendMorphoModePrompt(session.ChatID)
+							return nil
+						}
+						session.Draft.MethodSignature = ratePresetMethodSignature(presetKind)
+						session.Step = stepMorphoMarketID
+						b.sendMessage(session.ChatID, morphoMarketIDPrompt(presetKind))
+						return nil
+					}
+
+					session.Step = stepProtocolPresetArg
+					b.sendMessage(session.ChatID, ratePresetPrompt(presetKind))
+					return nil
+				}
+			case string(models.MonitorTypeTransaction):
+				if dexPresetKind, ok := parseDEXPresetKind(session.Draft.MonitorType, input); ok {
+					session.PresetKind = ""
+					session.DEXPresetKind = dexPresetKind
+					session.Step = stepProtocolPresetArg
+					b.sendMessage(session.ChatID, dexPresetPrompt(dexPresetKind))
+					return nil
+				}
 			}
 		}
 
@@ -627,6 +673,11 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			if presetKind, ok := detectRatePresetKind(session.Draft); ok && !isMorphoPresetKind(presetKind) {
 				if err := rebuildRatePresetConfig(session.Draft, presetKind, address); err != nil {
 					b.sendMessage(session.ChatID, fmt.Sprintf("重建 preset 查询方案失败：%v", err))
+					return nil
+				}
+			} else if dexPresetKind, ok := detectDEXPresetKind(session.Draft); ok {
+				if err := rebuildDEXPresetConfig(session.Draft, dexPresetKind, address); err != nil {
+					b.sendMessage(session.ChatID, fmt.Sprintf("重建 DEX preset 查询方案失败：%v", err))
 					return nil
 				}
 			}
@@ -731,6 +782,50 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		return nil
 
 	case stepProtocolPresetArg:
+		if session.DEXPresetKind != "" {
+			if isDEXPricePresetKind(session.DEXPresetKind) {
+				targetAddress, queryPlan, returnType, err := buildDEXStatePreset(session.DEXPresetKind, input)
+				if err != nil {
+					b.sendMessage(session.ChatID, err.Error())
+					return nil
+				}
+
+				session.Draft.TargetAddress = targetAddress
+				session.Draft.MethodSignature = dexPresetMethodSignature(session.DEXPresetKind)
+				session.Draft.QueryPlan = queryPlan
+				session.Draft.ReturnType = returnType
+				session.Draft.MethodABI = ""
+				session.Draft.MethodParams = nil
+				if strings.TrimSpace(session.Draft.Name) == "" {
+					session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress)
+				}
+				successMessage := dexPresetSuccessMessage(session.DEXPresetKind)
+				session.DEXPresetKind = ""
+				if session.Mode == wizardModeEdit && session.EditField == editFieldPresetArg {
+					return b.finishWizard(session)
+				}
+				session.Step = stepCondition
+				b.sendConditionPrompt(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft), session.Draft)
+				return nil
+			}
+
+			targetAddress, err := buildDEXTxPreset(session.DEXPresetKind, input)
+			if err != nil {
+				b.sendMessage(session.ChatID, err.Error())
+				return nil
+			}
+
+			session.Draft.TargetAddress = targetAddress
+			if strings.TrimSpace(session.Draft.Name) == "" {
+				session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress)
+			}
+			successMessage := dexPresetSuccessMessage(session.DEXPresetKind)
+			session.DEXPresetKind = ""
+			session.Step = stepTxDirection
+			b.sendTxDirectionPrompt(session.ChatID, successMessage+txDirectionPrompt())
+			return nil
+		}
+
 		targetAddress, queryPlan, returnType, err := buildRatePreset(session.PresetKind, session.Draft.ChainID, input)
 		if err != nil {
 			b.sendMessage(session.ChatID, err.Error())
@@ -1023,10 +1118,12 @@ func (b *Bot) findChainByID(chainID int64) (*models.Chain, bool) {
 
 func (b *Bot) targetAddressPrompt(monitorType string) string {
 	switch monitorType {
-	case string(models.MonitorTypeTransaction), string(models.MonitorTypeBalance):
+	case string(models.MonitorTypeTransaction):
+		return "请输入要监控的钱包 / 合约地址；如需 DEX Pool 交易 preset，可直接回复 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx。"
+	case string(models.MonitorTypeBalance):
 		return "请输入要监控的钱包地址。"
 	case string(models.MonitorTypeState):
-		return "请输入要监控的合约地址；如需利率 preset，可直接回复 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。"
+		return "请输入要监控的合约地址；如需利率 preset，可直接回复 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow；如需 DEX Pool 价格 preset，可直接回复 uniswap / pancake / curve / fluid / balancer。"
 	default:
 		return "请输入要监控的合约地址。"
 	}
@@ -1434,8 +1531,7 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 	case "address", "target", "target_address", "地址", "目标地址":
 		return editFieldTargetAddress, true
 	case "preset", "preset_arg", "preset参数", "预设", "预设参数", "marketid", "market_id":
-		_, ok := detectRatePresetKind(config)
-		return editFieldPresetArg, ok
+		return editFieldPresetArg, supportsPresetArgEditing(config)
 	case "condition", "条件":
 		return editFieldCondition, supportsConditionEditing(config)
 	case "threshold", "阈值", "比较值":
@@ -1465,9 +1561,16 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 	}
 }
 
-func isRatePresetConfig(config *models.MonitorConfig) bool {
-	_, ok := detectRatePresetKind(config)
+func isStatePresetConfig(config *models.MonitorConfig) bool {
+	if _, ok := detectRatePresetKind(config); ok {
+		return true
+	}
+	_, ok := detectDEXPresetKind(config)
 	return ok
+}
+
+func supportsPresetArgEditing(config *models.MonitorConfig) bool {
+	return config != nil && config.MonitorType == string(models.MonitorTypeState) && isStatePresetConfig(config)
 }
 
 func supportsConditionEditing(config *models.MonitorConfig) bool {
@@ -1475,7 +1578,7 @@ func supportsConditionEditing(config *models.MonitorConfig) bool {
 }
 
 func supportsMethodParamsEditing(config *models.MonitorConfig) bool {
-	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != "" && !isRatePresetConfig(config)
+	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != "" && !isStatePresetConfig(config)
 }
 
 func editFieldPrompt(config *models.MonitorConfig) string {
@@ -1486,7 +1589,7 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 		fmt.Sprintf("名称: %s", config.Name),
 		fmt.Sprintf("当前链 ID: %d", config.ChainID),
 	}
-	if !isRatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
+	if !isStatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
 		lines = append(lines, fmt.Sprintf("目标: %s", config.TargetAddress))
 	}
 
@@ -1495,6 +1598,10 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 		if presetKind, ok := detectRatePresetKind(config); ok {
 			if presetArg, ok := extractRatePresetArg(config); ok {
 				lines = append(lines, fmt.Sprintf("当前%s: %s", ratePresetParameterLabel(presetKind), presetArg))
+			}
+		} else if presetKind, ok := detectDEXPresetKind(config); ok {
+			if presetArg, ok := extractDEXPresetArg(config); ok {
+				lines = append(lines, fmt.Sprintf("当前%s: %s", dexPresetParameterLabel(presetKind), presetArg))
 			}
 		}
 		if strings.TrimSpace(config.QueryPlan) != "" {
@@ -1554,13 +1661,13 @@ func editableFieldOptions(config *models.MonitorConfig) []editFieldOption {
 		{Field: editFieldName, Label: editFieldDisplayLabel(editFieldName)},
 		{Field: editFieldChain, Label: editFieldDisplayLabel(editFieldChain)},
 	}
-	if !isRatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
+	if !isStatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
 		options = append(options, editFieldOption{Field: editFieldTargetAddress, Label: editFieldDisplayLabel(editFieldTargetAddress)})
 	}
 
 	switch config.MonitorType {
 	case string(models.MonitorTypeState):
-		if isRatePresetConfig(config) {
+		if isStatePresetConfig(config) {
 			options = append(options, editFieldOption{Field: editFieldPresetArg, Label: editFieldDisplayLabel(editFieldPresetArg)})
 		}
 		options = append(options,
@@ -1648,17 +1755,29 @@ func (b *Bot) editChainPrompt(currentChainID int64) string {
 	return fmt.Sprintf("当前链: %s\n%s", current, b.formatChainPrompt())
 }
 
-func editPresetArgPrompt(config *models.MonitorConfig, kind ratePresetKind) string {
-	current := "未识别"
-	if presetArg, ok := extractRatePresetArg(config); ok {
-		current = presetArg
+func editStatePresetArgPrompt(config *models.MonitorConfig) string {
+	if kind, ok := detectRatePresetKind(config); ok {
+		current := "未识别"
+		if presetArg, ok := extractRatePresetArg(config); ok {
+			current = presetArg
+		}
+		return fmt.Sprintf("当前%s: %s\n%s", ratePresetParameterLabel(kind), current, ratePresetPrompt(kind))
 	}
-	return fmt.Sprintf("当前%s: %s\n%s", ratePresetParameterLabel(kind), current, ratePresetPrompt(kind))
+	if kind, ok := detectDEXPresetKind(config); ok {
+		current := "未识别"
+		if presetArg, ok := extractDEXPresetArg(config); ok {
+			current = presetArg
+		}
+		return fmt.Sprintf("当前%s: %s\n%s", dexPresetParameterLabel(kind), current, dexPresetPrompt(kind))
+	}
+	return "当前监控不是可识别的 preset。"
 }
 
 func targetAddressEditPrompt(config *models.MonitorConfig) string {
 	switch config.MonitorType {
-	case string(models.MonitorTypeTransaction), string(models.MonitorTypeBalance):
+	case string(models.MonitorTypeTransaction):
+		return "请输入新的钱包 / 合约地址。"
+	case string(models.MonitorTypeBalance):
 		return "请输入新的钱包地址。"
 	case string(models.MonitorTypeState):
 		return "请输入新的合约地址。"

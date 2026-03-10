@@ -37,7 +37,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"通过下方按钮可以进入", "新建监控", "我的监控", "最近告警", "支持链", "系统统计", "编辑", "暂停 / 恢复", "删除", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)", "可随时点击“取消”"} {
+		for _, want := range []string{"通过下方按钮可以进入", "新建监控", "我的监控", "最近告警", "支持链", "系统统计", "编辑", "暂停 / 恢复", "删除", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)", "uniswap / pancake / curve / fluid / balancer", "uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx", "可随时点击“取消”"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
 			}
@@ -975,6 +975,163 @@ func TestCommandCallbacks(t *testing.T) {
 		}
 		if persisted != nil {
 			t.Fatalf("expected monitor deleted, got %#v", persisted)
+		}
+	})
+}
+
+func TestDEXPresetWizardFlows(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	eth := testutil.LoadChain(t, 1)
+	base := testutil.LoadChain(t, 8453)
+	testutil.SeedChain(t, db, eth)
+	testutil.SeedChain(t, db, base)
+	user := testutil.SeedUser(t, db, 40004)
+
+	chainMgr := testutil.NewRealChainManager(t, eth, base)
+	monitorMgr := monitor.NewManager(db, chainMgr, alert.NewQueue(128), zap.NewNop())
+	t.Cleanup(monitorMgr.Stop)
+
+	bot := &Bot{
+		storage:    db,
+		monitorMgr: monitorMgr,
+		log:        zap.NewNop(),
+		sessions:   make(map[int64]*monitorWizardSession),
+	}
+
+	const (
+		chatID           int64 = 40004
+		uniswapPool            = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
+		otherUniswapPool       = "0x8ad599c3a0ff1de082011efddc58f1908eb6e6d8"
+	)
+
+	t.Run("create uniswap price preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected create session")
+		}
+
+		for _, input := range []string{"state", "1", "skip", "uniswap"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance create wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetUniswapPrice {
+			t.Fatalf("expected uniswap price preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, uniswapPool); err != nil {
+			t.Fatalf("apply uniswap price preset: %v", err)
+		}
+		if session.Step != stepCondition {
+			t.Fatalf("expected condition step after DEX state preset, got %s", session.Step)
+		}
+		if session.Draft.MethodSignature != "Uniswap pool price" {
+			t.Fatalf("expected uniswap method signature, got %s", session.Draft.MethodSignature)
+		}
+		if session.Draft.ReturnType != "uint256" {
+			t.Fatalf("expected uint256 return type, got %s", session.Draft.ReturnType)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, uniswapPool) {
+			t.Fatalf("expected uniswap pool target, got %s", session.Draft.TargetAddress)
+		}
+		if !strings.Contains(session.Draft.QueryPlan, "sqrt_price_x96_to_price") {
+			t.Fatalf("expected v3 price calc op in query plan, got %s", session.Draft.QueryPlan)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap Pool 价格") {
+			t.Fatalf("expected default DEX preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create uniswap tx preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected tx create session")
+		}
+
+		for _, input := range []string{"transaction", "1", "skip", "uniswap_tx"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance tx wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected tx DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetUniswapTx {
+			t.Fatalf("expected uniswap tx preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, uniswapPool); err != nil {
+			t.Fatalf("apply uniswap tx preset: %v", err)
+		}
+		if session.Step != stepTxDirection {
+			t.Fatalf("expected tx direction step after tx preset, got %s", session.Step)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, uniswapPool) {
+			t.Fatalf("expected uniswap pool tx target, got %s", session.Draft.TargetAddress)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap Pool 交易") {
+			t.Fatalf("expected default DEX tx preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("edit dex preset arg", func(t *testing.T) {
+		queryPlan, err := contract.BuildUniswapPoolPriceQueryPlan(uniswapPool)
+		if err != nil {
+			t.Fatalf("build uniswap price plan: %v", err)
+		}
+		config := &models.MonitorConfig{
+			UserID:             user.ID,
+			ChainID:            eth.ChainID,
+			MonitorType:        string(models.MonitorTypeState),
+			Name:               "Uniswap Pool Price",
+			TargetAddress:      uniswapPool,
+			MethodSignature:    "Uniswap pool price",
+			QueryPlan:          queryPlan,
+			ReturnType:         "uint256",
+			ThresholdCondition: string(models.ThresholdAbove),
+			BalanceThreshold:   "1",
+			CheckInterval:      60,
+			IsActive:           true,
+		}
+		mustCreateMonitorConfig(t, db, config)
+
+		message, started := bot.handleEditMonitor(chatID, user, fmt.Sprint(config.ID))
+		if !started || message != "" {
+			t.Fatalf("expected DEX preset edit session to start, got started=%v message=%q", started, message)
+		}
+
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected DEX preset edit session")
+		}
+		if err := bot.advanceWizard(session, "预设参数"); err != nil {
+			t.Fatalf("select DEX preset arg field: %v", err)
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, otherUniswapPool); err != nil {
+			t.Fatalf("apply DEX preset arg edit: %v", err)
+		}
+
+		persisted, err := db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load edited DEX preset monitor: %v", err)
+		}
+		if persisted == nil || !strings.EqualFold(persisted.TargetAddress, otherUniswapPool) {
+			t.Fatalf("expected edited DEX preset target, got %#v", persisted)
+		}
+		if !strings.Contains(persisted.QueryPlan, "sqrt_price_x96_to_price") {
+			t.Fatalf("expected rebuilt DEX query plan to remain a v3 price preset, got %s", persisted.QueryPlan)
 		}
 	})
 }

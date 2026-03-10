@@ -22,6 +22,8 @@ type QueryPlanStep struct {
 	MethodSignature string        `json:"method_signature,omitempty"`
 	MethodABI       string        `json:"method_abi,omitempty"`
 	Params          []interface{} `json:"params,omitempty"`
+	ExpectRevert    bool          `json:"expect_revert,omitempty"`
+	ExpectedError   string        `json:"expected_error,omitempty"`
 	Op              string        `json:"op,omitempty"`
 	Args            []interface{} `json:"args,omitempty"`
 }
@@ -32,6 +34,7 @@ var (
 	eulerSecondsPerYear  uint64 = 31556952
 	morphoWAD                   = mustBigInt("1000000000000000000")
 	morphoSecondsPerYear uint64 = 31536000
+	sqrtPriceX96Q192            = new(big.Int).Lsh(big.NewInt(1), 192)
 )
 
 func ParseQueryPlan(raw string) (*QueryPlan, error) {
@@ -118,6 +121,8 @@ func ExecuteQueryPlan(ctx context.Context, client *ethclient.Client, defaultCont
 				MethodSignature: step.MethodSignature,
 				MethodABI:       step.MethodABI,
 				Params:          params,
+				ExpectRevert:    step.ExpectRevert,
+				ExpectedError:   step.ExpectedError,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("step %s call failed: %w", step.Name, err)
@@ -186,6 +191,11 @@ func executeCalcStep(step QueryPlanStep, values map[string]interface{}) (interfa
 			return nil, fmt.Errorf("morpho_supply_apy expects 4 args")
 		}
 		return calculateMorphoSupplyAPY(args[0], args[1], args[2], args[3])
+	case "sqrt_price_x96_to_price":
+		if len(args) != 3 {
+			return nil, fmt.Errorf("sqrt_price_x96_to_price expects 3 args")
+		}
+		return calculateSqrtPriceX96ToPrice(args[0], args[1], args[2])
 	default:
 		return nil, fmt.Errorf("unsupported calc op: %s", step.Op)
 	}
@@ -284,6 +294,41 @@ func calculateMorphoSupplyAPY(borrowRateRaw, totalBorrowAssetsRaw, totalSupplyAs
 	return morphoTaylorCompounded(supplyRate, morphoSecondsPerYear).String(), nil
 }
 
+func calculateSqrtPriceX96ToPrice(sqrtPriceX96Raw, token0DecimalsRaw, token1DecimalsRaw interface{}) (string, error) {
+	sqrtPriceX96, err := parseBigInt(sqrtPriceX96Raw)
+	if err != nil {
+		return "", fmt.Errorf("parse sqrtPriceX96: %w", err)
+	}
+	token0Decimals, err := parseBigInt(token0DecimalsRaw)
+	if err != nil {
+		return "", fmt.Errorf("parse token0 decimals: %w", err)
+	}
+	token1Decimals, err := parseBigInt(token1DecimalsRaw)
+	if err != nil {
+		return "", fmt.Errorf("parse token1 decimals: %w", err)
+	}
+	if !token0Decimals.IsInt64() || !token1Decimals.IsInt64() || token0Decimals.Sign() < 0 || token1Decimals.Sign() < 0 {
+		return "", fmt.Errorf("token decimals must be non-negative integers")
+	}
+	if sqrtPriceX96.Sign() == 0 {
+		return "0", nil
+	}
+
+	numerator := new(big.Int).Mul(new(big.Int).Set(sqrtPriceX96), sqrtPriceX96)
+	numerator.Mul(numerator, new(big.Int).Set(morphoWAD))
+
+	denominator := new(big.Int).Set(sqrtPriceX96Q192)
+	decimalDelta := token0Decimals.Int64() - token1Decimals.Int64()
+	switch {
+	case decimalDelta > 0:
+		numerator.Mul(numerator, tenPow(decimalDelta))
+	case decimalDelta < 0:
+		denominator.Mul(denominator, tenPow(-decimalDelta))
+	}
+
+	return numerator.Div(numerator, denominator).String(), nil
+}
+
 func morphoTaylorCompounded(rate *big.Int, elapsed uint64) *big.Int {
 	firstTerm := new(big.Int).Mul(new(big.Int).Set(rate), new(big.Int).SetUint64(elapsed))
 	secondTerm := mulDivDown(firstTerm, firstTerm, new(big.Int).Mul(big.NewInt(2), morphoWAD))
@@ -350,6 +395,10 @@ func roundedMulDiv(left, right, divisor, half *big.Int) *big.Int {
 	result.Add(result, half)
 	result.Div(result, divisor)
 	return result
+}
+
+func tenPow(exponent int64) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(exponent), nil)
 }
 
 func callResultFromValue(value interface{}) *CallResult {

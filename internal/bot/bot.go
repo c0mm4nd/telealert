@@ -200,6 +200,10 @@ func (b *Bot) handleHelp() string {
 3. 选择链
 4. 在“合约地址”步骤直接输入：morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow
 
+DEX Pool preset 用法：
+1. Pool 价格：选择“状态”后，在“合约地址”步骤直接输入 uniswap / pancake / curve / fluid / balancer
+2. Pool 交易：选择“交易”后，在“合约地址”步骤直接输入 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx
+
 创建或编辑过程中可随时点击“取消”。`
 }
 
@@ -536,6 +540,10 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 		if presetKind, ok := detectRatePresetKind(config); ok {
 			if presetArg, ok := extractRatePresetArg(config); ok {
 				lines = append(lines, fmt.Sprintf("当前%s: %s", ratePresetParameterLabel(presetKind), presetArg))
+			}
+		} else if presetKind, ok := detectDEXPresetKind(config); ok {
+			if presetArg, ok := extractDEXPresetArg(config); ok {
+				lines = append(lines, fmt.Sprintf("当前%s: %s", dexPresetParameterLabel(presetKind), presetArg))
 			}
 		}
 		if strings.TrimSpace(config.ReturnType) != "" {

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,8 @@ type MethodCall struct {
 	MethodSignature string        // e.g., "balanceOf(address)", "totalSupply()"
 	MethodABI       string        // JSON ABI for the method
 	Params          []interface{} // Parameters for the call
+	ExpectRevert    bool          // Decode the expected revert payload as a result
+	ExpectedError   string        // Optional custom error name for revert decoding
 }
 
 // CallResult represents the result of a contract method call
@@ -61,7 +64,21 @@ func CallReadOnlyMethod(ctx context.Context, client *ethclient.Client, call *Met
 	msg := ethereum.CallMsg{To: &contractAddr, Data: callData}
 	result, err := client.CallContract(ctx, msg, nil)
 	if err != nil {
+		if call.ExpectRevert {
+			decoded, decodeErr := decodeRevertCallResult(contractABI, call.ExpectedError, err)
+			if decodeErr != nil {
+				return nil, errors.Wrap(decodeErr, "failed to decode revert result")
+			}
+			return decoded, nil
+		}
 		return nil, errors.Wrap(err, "contract call failed")
+	}
+	if call.ExpectRevert {
+		label := strings.TrimSpace(call.ExpectedError)
+		if label == "" {
+			label = "custom error"
+		}
+		return nil, fmt.Errorf("expected revert result %s but call succeeded", label)
 	}
 
 	outputs, err := method.Outputs.Unpack(result)
@@ -88,6 +105,64 @@ func CallReadOnlyMethod(ctx context.Context, client *ethclient.Client, call *Met
 
 	return &CallResult{
 		RawValue:        result,
+		DecodedValue:    decodedValue,
+		NormalizedValue: normalizedValue,
+		StringValue:     stringValue,
+	}, nil
+}
+
+func decodeRevertCallResult(contractABI abi.ABI, expectedError string, callErr error) (*CallResult, error) {
+	revertData, ok := ethclient.RevertErrorData(callErr)
+	if !ok {
+		return nil, callErr
+	}
+	if len(revertData) < 4 {
+		return nil, fmt.Errorf("revert data too short")
+	}
+
+	var errABI abi.Error
+	if label := strings.TrimSpace(expectedError); label != "" {
+		resolved, exists := contractABI.Errors[label]
+		if !exists {
+			return nil, fmt.Errorf("error %s not found in ABI", label)
+		}
+		if !bytes.Equal(revertData[:4], resolved.ID.Bytes()[:4]) {
+			return nil, fmt.Errorf("unexpected revert error selector for %s", label)
+		}
+		errABI = resolved
+	} else {
+		var selector [4]byte
+		copy(selector[:], revertData[:4])
+		resolved, err := contractABI.ErrorByID(selector)
+		if err != nil {
+			return nil, err
+		}
+		errABI = *resolved
+	}
+
+	outputs, err := errABI.Inputs.Unpack(revertData[4:])
+	if err != nil {
+		return nil, err
+	}
+
+	stringValue, err := formatOutputValue(outputs, errABI.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	normalizedValue, err := normalizeOutputs(outputs, errABI.Inputs)
+	if err != nil {
+		return nil, err
+	}
+
+	var decodedValue interface{}
+	if len(outputs) == 1 {
+		decodedValue = outputs[0]
+	} else {
+		decodedValue = outputs
+	}
+
+	return &CallResult{
+		RawValue:        revertData,
 		DecodedValue:    decodedValue,
 		NormalizedValue: normalizedValue,
 		StringValue:     stringValue,
