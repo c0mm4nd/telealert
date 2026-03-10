@@ -544,6 +544,11 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 		} else {
 			lines = append(lines, fmt.Sprintf("方法: %s", config.MethodSignature))
 		}
+		if presetKind, ok := detectRatePresetKind(config); ok {
+			if presetArg, ok := extractRatePresetArg(config); ok {
+				lines = append(lines, fmt.Sprintf("当前%s: %s", ratePresetParameterLabel(presetKind), presetArg))
+			}
+		}
 		if strings.TrimSpace(config.ReturnType) != "" {
 			lines = append(lines, fmt.Sprintf("返回类型: %s", config.ReturnType))
 		}
@@ -580,6 +585,7 @@ func (b *Bot) formatMonitorDetail(config *models.MonitorConfig, chainMap map[int
 	}
 	lines = append(lines,
 		fmt.Sprintf("间隔: %d 秒", config.CheckInterval),
+		fmt.Sprintf("可编辑项: %s", strings.Join(editableFieldLabels(config), " / ")),
 		fmt.Sprintf("创建时间: %s", formatMonitorSummaryTime(&config.CreatedAt)),
 		fmt.Sprintf("更新时间: %s", formatMonitorSummaryTime(&config.UpdatedAt)),
 		fmt.Sprintf("操作: /editmonitor %d / /pausemonitor %d / /resumemonitor %d / /deletemonitor %d", config.ID, config.ID, config.ID, config.ID),

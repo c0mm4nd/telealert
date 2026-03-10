@@ -309,7 +309,8 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 
 	query := `
 		UPDATE monitor_configs
-		SET name = ?, target_address = ?,
+		SET chain_id = ?,
+			name = ?, target_address = ?,
 			event_signature = ?, event_topics = ?,
 			token_address = ?, balance_threshold = ?, threshold_condition = ?, last_balance = ?,
 			tx_direction = ?, min_value = ?,
@@ -319,6 +320,7 @@ func (db *DB) UpdateMonitorConfig(config *models.MonitorConfig) error {
 	`
 
 	_, err := db.conn.Exec(query,
+		config.ChainID,
 		config.Name,
 		config.TargetAddress,
 		config.EventSignature,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/c0mm4nd/telealert/internal/models"
 	"github.com/c0mm4nd/telealert/pkg/contract"
 	"github.com/c0mm4nd/telealert/pkg/utils"
 )
@@ -158,6 +159,113 @@ func buildRatePreset(kind ratePresetKind, chainID int64, input string) (string, 
 	default:
 		return "", "", "", fmt.Errorf("未知利率预设")
 	}
+}
+
+func detectRatePresetKind(config *models.MonitorConfig) (ratePresetKind, bool) {
+	if config == nil || strings.TrimSpace(config.QueryPlan) == "" {
+		return "", false
+	}
+	switch strings.TrimSpace(config.MethodSignature) {
+	case ratePresetMethodSignature(ratePresetMorphoBorrow):
+		return ratePresetMorphoBorrow, true
+	case ratePresetMethodSignature(ratePresetMorphoSupply):
+		return ratePresetMorphoSupply, true
+	case ratePresetMethodSignature(ratePresetAaveDeposit):
+		return ratePresetAaveDeposit, true
+	case ratePresetMethodSignature(ratePresetAaveBorrow):
+		return ratePresetAaveBorrow, true
+	case ratePresetMethodSignature(ratePresetEulerDeposit):
+		return ratePresetEulerDeposit, true
+	case ratePresetMethodSignature(ratePresetEulerBorrow):
+		return ratePresetEulerBorrow, true
+	case ratePresetMethodSignature(ratePresetSiloDeposit):
+		return ratePresetSiloDeposit, true
+	case ratePresetMethodSignature(ratePresetSiloBorrow):
+		return ratePresetSiloBorrow, true
+	default:
+		return "", false
+	}
+}
+
+func ratePresetParameterLabel(kind ratePresetKind) string {
+	switch kind {
+	case ratePresetMorphoBorrow, ratePresetMorphoSupply:
+		return "marketId"
+	case ratePresetAaveDeposit, ratePresetAaveBorrow:
+		return "资产地址"
+	case ratePresetEulerDeposit, ratePresetEulerBorrow:
+		return "Vault 地址"
+	case ratePresetSiloDeposit, ratePresetSiloBorrow:
+		return "市场地址"
+	default:
+		return "预设参数"
+	}
+}
+
+func extractRatePresetArg(config *models.MonitorConfig) (string, bool) {
+	kind, ok := detectRatePresetKind(config)
+	if !ok {
+		return "", false
+	}
+	if isMorphoPresetKind(kind) {
+		plan, err := contract.ParseQueryPlan(config.QueryPlan)
+		if err != nil {
+			return "", false
+		}
+		for _, step := range plan.Steps {
+			if step.Name == "market_params" && len(step.Params) == 1 {
+				marketID, ok := step.Params[0].(string)
+				if ok && strings.TrimSpace(marketID) != "" {
+					return marketID, true
+				}
+			}
+		}
+		return "", false
+	}
+	if strings.TrimSpace(config.TargetAddress) != "" {
+		return config.TargetAddress, true
+	}
+	return "", false
+}
+
+func rebuildRatePresetConfig(config *models.MonitorConfig, kind ratePresetKind, input string) error {
+	config.MethodSignature = ratePresetMethodSignature(kind)
+	config.MethodABI = ""
+	config.MethodParams = nil
+	config.ReturnType = "uint256"
+
+	if isMorphoPresetKind(kind) {
+		marketID, err := contract.NormalizeBytes32Hex(input)
+		if err != nil {
+			return err
+		}
+		var queryPlan string
+		switch kind {
+		case ratePresetMorphoSupply:
+			queryPlan, err = contract.BuildMorphoSupplyAPYQueryPlan(marketID)
+		default:
+			queryPlan, err = contract.BuildMorphoBorrowAPYQueryPlan(marketID)
+		}
+		if err != nil {
+			return err
+		}
+		morphoAddress, ok := contract.MorphoCoreAddress(config.ChainID)
+		if !ok {
+			return fmt.Errorf("当前仅支持 Ethereum / Base 的 Morpho 利率预设")
+		}
+		config.TargetAddress = morphoAddress
+		config.QueryPlan = queryPlan
+		return nil
+	}
+
+	targetAddress, queryPlan, returnType, err := buildRatePreset(kind, config.ChainID, input)
+	if err != nil {
+		return err
+	}
+	config.TargetAddress = targetAddress
+	config.QueryPlan = queryPlan
+	config.ReturnType = returnType
+	return nil
 }
 
 func parseMorphoPresetMode(input string) (ratePresetKind, bool) {

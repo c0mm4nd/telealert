@@ -54,7 +54,9 @@ const (
 
 const (
 	editFieldName           monitorEditField = "name"
+	editFieldChain          monitorEditField = "chain"
 	editFieldTargetAddress  monitorEditField = "target_address"
+	editFieldPresetArg      monitorEditField = "preset_arg"
 	editFieldCondition      monitorEditField = "condition"
 	editFieldThreshold      monitorEditField = "threshold"
 	editFieldInterval       monitorEditField = "interval"
@@ -168,9 +170,33 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepChain:
 		chain, ok := b.findChain(input)
 		if !ok {
-			b.sendMessage(session.ChatID, "未找到对应链，请回复链名称、符号或 chain ID。")
+			if session.Mode == wizardModeEdit && session.EditField == editFieldChain {
+				b.sendMessage(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
+			} else {
+				b.sendMessage(session.ChatID, "未找到对应链，请回复链名称、符号或 chain ID。")
+			}
 			return nil
 		}
+
+		if session.Mode == wizardModeEdit && session.EditField == editFieldChain {
+			previous := cloneMonitorConfig(session.Draft)
+			session.Draft.ChainID = chain.ChainID
+			if presetKind, ok := detectRatePresetKind(session.Draft); ok {
+				presetArg, ok := extractRatePresetArg(previous)
+				if !ok {
+					session.Draft = previous
+					b.sendMessage(session.ChatID, "读取当前 preset 参数失败，请先检查监控配置。")
+					return nil
+				}
+				if err := rebuildRatePresetConfig(session.Draft, presetKind, presetArg); err != nil {
+					session.Draft = previous
+					b.sendMessage(session.ChatID, fmt.Sprintf("切换链后重建 preset 失败：%v", err))
+					return nil
+				}
+			}
+			return b.finishWizard(session)
+		}
+
 		session.Draft.ChainID = chain.ChainID
 		session.Step = stepName
 		b.sendMessage(session.ChatID, "请输入监控名称，或回复 skip 使用自动命名。")
@@ -195,9 +221,24 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		case editFieldName:
 			session.Step = stepEditName
 			b.sendMessage(session.ChatID, fmt.Sprintf("当前名称：%s\n请输入新的监控名称。", zeroIfEmpty(session.Draft.Name)))
+		case editFieldChain:
+			session.Step = stepChain
+			b.sendMessage(session.ChatID, b.editChainPrompt(session.Draft.ChainID))
 		case editFieldTargetAddress:
 			session.Step = stepTargetAddress
 			b.sendMessage(session.ChatID, editTargetAddressPrompt(session.Draft))
+		case editFieldPresetArg:
+			presetKind, ok := detectRatePresetKind(session.Draft)
+			if !ok {
+				b.sendMessage(session.ChatID, "当前监控不是可识别的 preset。")
+				return nil
+			}
+			session.PresetKind = presetKind
+			session.Step = stepProtocolPresetArg
+			if isMorphoPresetKind(presetKind) {
+				session.Step = stepMorphoMarketID
+			}
+			b.sendMessage(session.ChatID, editPresetArgPrompt(session.Draft, presetKind))
 		case editFieldCondition:
 			session.Step = stepCondition
 			b.sendMessage(session.ChatID, editConditionPrompt(b.buildConditionPrompt(session.Draft), session.Draft))
@@ -301,6 +342,12 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		session.Draft.TargetAddress = address
 
 		if session.Mode == wizardModeEdit {
+			if presetKind, ok := detectRatePresetKind(session.Draft); ok && !isMorphoPresetKind(presetKind) {
+				if err := rebuildRatePresetConfig(session.Draft, presetKind, address); err != nil {
+					b.sendMessage(session.ChatID, fmt.Sprintf("重建 preset 查询方案失败：%v", err))
+					return nil
+				}
+			}
 			return b.finishWizard(session)
 		}
 
@@ -394,6 +441,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		}
 		successMessage := ratePresetSuccessMessage(session.PresetKind)
 		session.PresetKind = ""
+		if session.Mode == wizardModeEdit && session.EditField == editFieldPresetArg {
+			return b.finishWizard(session)
+		}
 		session.Step = stepCondition
 		b.sendMessage(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft))
 		return nil
@@ -415,6 +465,9 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 		}
 		successMessage := ratePresetSuccessMessage(session.PresetKind)
 		session.PresetKind = ""
+		if session.Mode == wizardModeEdit && session.EditField == editFieldPresetArg {
+			return b.finishWizard(session)
+		}
 		session.Step = stepCondition
 		b.sendMessage(session.ChatID, successMessage+b.buildConditionPrompt(session.Draft))
 		return nil
@@ -1094,8 +1147,13 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 	switch strings.ToLower(strings.TrimSpace(input)) {
 	case "name", "名称":
 		return editFieldName, true
+	case "chain", "链", "chain_id", "链id", "链id修改":
+		return editFieldChain, true
 	case "address", "target", "target_address", "地址", "目标地址":
 		return editFieldTargetAddress, true
+	case "preset", "preset_arg", "preset参数", "预设", "预设参数", "marketid", "market_id":
+		_, ok := detectRatePresetKind(config)
+		return editFieldPresetArg, ok
 	case "condition", "条件":
 		return editFieldCondition, supportsConditionEditing(config)
 	case "threshold", "阈值", "比较值":
@@ -1125,12 +1183,17 @@ func parseEditField(input string, config *models.MonitorConfig) (monitorEditFiel
 	}
 }
 
+func isRatePresetConfig(config *models.MonitorConfig) bool {
+	_, ok := detectRatePresetKind(config)
+	return ok
+}
+
 func supportsConditionEditing(config *models.MonitorConfig) bool {
 	return config.MonitorType == string(models.MonitorTypeState) || config.MonitorType == string(models.MonitorTypeBalance)
 }
 
 func supportsMethodParamsEditing(config *models.MonitorConfig) bool {
-	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != ""
+	return config.MonitorType == string(models.MonitorTypeState) && strings.TrimSpace(config.QueryPlan) == "" && strings.TrimSpace(config.MethodSignature) != "" && !isRatePresetConfig(config)
 }
 
 func editFieldPrompt(config *models.MonitorConfig) string {
@@ -1139,11 +1202,19 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 		fmt.Sprintf("✏️ 开始编辑监控 #%d", config.ID),
 		"",
 		fmt.Sprintf("名称: %s", config.Name),
-		fmt.Sprintf("目标: %s", config.TargetAddress),
+		fmt.Sprintf("当前链 ID: %d", config.ChainID),
+	}
+	if !isRatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
+		lines = append(lines, fmt.Sprintf("目标: %s", config.TargetAddress))
 	}
 
 	switch config.MonitorType {
 	case string(models.MonitorTypeState):
+		if presetKind, ok := detectRatePresetKind(config); ok {
+			if presetArg, ok := extractRatePresetArg(config); ok {
+				lines = append(lines, fmt.Sprintf("当前%s: %s", ratePresetParameterLabel(presetKind), presetArg))
+			}
+		}
 		if strings.TrimSpace(config.QueryPlan) != "" {
 			lines = append(lines, fmt.Sprintf("当前查询方案: %s", config.QueryPlanSummaryLabel()))
 		} else {
@@ -1188,10 +1259,16 @@ func editFieldPrompt(config *models.MonitorConfig) string {
 }
 
 func editableFieldLabels(config *models.MonitorConfig) []string {
-	labels := []string{"名称", "目标地址"}
+	labels := []string{"名称", "链"}
+	if !isRatePresetConfig(config) || config.MonitorType != string(models.MonitorTypeState) {
+		labels = append(labels, "目标地址")
+	}
 
 	switch config.MonitorType {
 	case string(models.MonitorTypeState):
+		if isRatePresetConfig(config) {
+			labels = append(labels, "预设参数")
+		}
 		labels = append(labels, "方法", "返回类型", "查询方案")
 		if supportsMethodParamsEditing(config) || strings.TrimSpace(config.QueryPlan) == "" {
 			labels = append(labels, "参数")
@@ -1211,6 +1288,22 @@ func editableFieldLabels(config *models.MonitorConfig) []string {
 
 func editTargetAddressPrompt(config *models.MonitorConfig) string {
 	return fmt.Sprintf("当前目标地址：%s\n%s", config.TargetAddress, targetAddressEditPrompt(config))
+}
+
+func (b *Bot) editChainPrompt(currentChainID int64) string {
+	current := fmt.Sprintf("%d", currentChainID)
+	if chain, ok := b.findChainByID(currentChainID); ok {
+		current = fmt.Sprintf("%s (%d)", chain.Name, chain.ChainID)
+	}
+	return fmt.Sprintf("当前链: %s\n%s", current, b.formatChainPrompt())
+}
+
+func editPresetArgPrompt(config *models.MonitorConfig, kind ratePresetKind) string {
+	current := "未识别"
+	if presetArg, ok := extractRatePresetArg(config); ok {
+		current = presetArg
+	}
+	return fmt.Sprintf("当前%s: %s\n%s", ratePresetParameterLabel(kind), current, ratePresetPrompt(kind))
 }
 
 func targetAddressEditPrompt(config *models.MonitorConfig) string {

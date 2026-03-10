@@ -23,7 +23,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 	testutil.SeedChain(t, db, base)
 	user := testutil.SeedUser(t, db, 10001)
 
-	chainMgr := testutil.NewRealChainManager(t, eth)
+	chainMgr := testutil.NewRealChainManager(t, eth, base)
 	monitorMgr := monitor.NewManager(db, chainMgr, alert.NewQueue(128), zap.NewNop())
 	t.Cleanup(monitorMgr.Stop)
 
@@ -195,7 +195,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("monitor detail", func(t *testing.T) {
 		message := bot.handleMonitorDetail(user, fmt.Sprint(presetConfig.ID))
-		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前值:", "已触发: 2 次", "最近错误: 无", "操作: /editmonitor", "最近告警：", "second alert", "test alert"} {
+		for _, want := range []string{"🔎 监控详情", fmt.Sprintf("ID: %d", presetConfig.ID), "状态:", "名称: AAVE USDC 存款利率", "查询方案: AAVE 存款利率预设", "当前资产地址:", "当前值:", "可编辑项:", "已触发: 2 次", "最近错误: 无", "操作: /editmonitor", "最近告警：", "second alert", "test alert"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("monitor detail output missing %q: %s", want, message)
 			}
@@ -363,6 +363,73 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 		}
 		if persisted == nil || persisted.CheckInterval != 120 {
 			t.Fatalf("expected edited interval to persist, got %#v", persisted)
+		}
+	})
+
+	t.Run("edit preset arg", func(t *testing.T) {
+		newAsset := "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(presetConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected preset arg edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected preset arg edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "预设参数"); err != nil {
+			t.Fatalf("select preset arg field: %v", err)
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected preset arg step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, newAsset); err != nil {
+			t.Fatalf("apply preset arg edit: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(presetConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited preset arg monitor: %v", err)
+		}
+		if persisted == nil || !strings.EqualFold(persisted.TargetAddress, newAsset) {
+			t.Fatalf("expected preset target updated, got %#v", persisted)
+		}
+		if !strings.Contains(strings.ToLower(persisted.QueryPlan), strings.ToLower(newAsset)) {
+			t.Fatalf("expected rebuilt preset query plan to contain new asset, got %s", persisted.QueryPlan)
+		}
+	})
+
+	t.Run("edit preset chain", func(t *testing.T) {
+		message, started := bot.handleEditMonitor(0, user, fmt.Sprint(presetConfig.ID))
+		if !started || message != "" {
+			t.Fatalf("expected preset chain edit session to start, got started=%v message=%q", started, message)
+		}
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected preset chain edit session to exist")
+		}
+		if err := bot.advanceWizard(session, "链"); err != nil {
+			t.Fatalf("select chain field: %v", err)
+		}
+		if session.Step != stepChain {
+			t.Fatalf("expected chain step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "8453"); err != nil {
+			t.Fatalf("apply chain edit: %v", err)
+		}
+		persisted, err := db.GetMonitorConfig(presetConfig.ID)
+		if err != nil {
+			t.Fatalf("load edited preset chain monitor: %v", err)
+		}
+		if persisted == nil || persisted.ChainID != 8453 {
+			t.Fatalf("expected preset chain updated to 8453, got %#v", persisted)
+		}
+		if !strings.Contains(strings.ToLower(persisted.QueryPlan), strings.ToLower("0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D")) {
+			t.Fatalf("expected rebuilt query plan to contain base provider, got %s", persisted.QueryPlan)
+		}
+		if !strings.Contains(strings.ToLower(persisted.QueryPlan), strings.ToLower("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2")) {
+			t.Fatalf("expected rebuilt query plan to retain edited preset asset, got %s", persisted.QueryPlan)
+		}
+		if _, exists := monitorMgr.GetMonitor(presetConfig.ID); !exists {
+			t.Fatalf("expected chain-edited preset monitor to be loaded in manager")
 		}
 	})
 
