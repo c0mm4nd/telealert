@@ -39,7 +39,7 @@ func TestBasicCommandsAndMonitorList(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		message := bot.handleHelp()
-		for _, want := range []string{"通过下方按钮可以进入", "新建监控", "我的监控", "最近告警", "支持链", "系统统计", "编辑", "暂停 / 恢复", "删除", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)", "uniswap / pancake / curve / fluid / balancer", "uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx", "可随时点击“取消”"} {
+		for _, want := range []string{"通过下方按钮可以进入", "新建监控", "我的监控", "最近告警", "支持链", "系统统计", "编辑", "暂停 / 恢复", "删除", "状态 / 余额 / 事件 / 交易", "morpho（再选 borrow/supply）", "morpho_supply(morpho_earn)", "uniswap（V3） / uniswap_v4 / uniswap_v2 / pancake / baseswap / alienbase / aerodrome / velodrome / curve / fluid / balancer", "uniswap_tx（V3） / uniswap_v2_tx / pancake_tx / baseswap_tx / alienbase_tx / aerodrome_tx / velodrome_tx / curve_tx / fluid_tx / balancer_tx", "可随时点击“取消”"} {
 			if !strings.Contains(message, want) {
 				t.Fatalf("help output missing %q: %s", want, message)
 			}
@@ -1001,9 +1001,15 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 	}
 
 	const (
-		chatID           int64 = 40004
-		uniswapPool            = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
-		otherUniswapPool       = "0x8ad599c3a0ff1de082011efddc58f1908eb6e6d8"
+		chatID               int64 = 40004
+		uniswapPool                = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
+		uniswapV4PoolKey           = "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48,0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2,500,10"
+		uniswapV4PoolManager       = "0x000000000004444c5dc75cB358380D2e3dE08A90"
+		uniswapV4PoolID            = "0x4f88f7c99022eace4740c6898f59ce6a2e798a1e64ce54589720b7153eb224a7"
+		uniswapV2Pair              = "0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc"
+		otherUniswapPool           = "0x8ad599c3a0ff1de082011efddc58f1908eb6e6d8"
+		aerodromePool              = "0xc758d81B9b81A6FCDAd075bD471874A2c46B54e0"
+		baseswapPool               = "0x9831e0fc5da8fB5147fB5a52CDC3fD3fdBE517Ff"
 	)
 
 	t.Run("create uniswap price preset", func(t *testing.T) {
@@ -1043,8 +1049,66 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 		if !strings.Contains(session.Draft.QueryPlan, "sqrt_price_x96_to_price") {
 			t.Fatalf("expected v3 price calc op in query plan, got %s", session.Draft.QueryPlan)
 		}
-		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap Pool 价格") {
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V3 Pool 价格") {
 			t.Fatalf("expected default DEX preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create uniswap v4 price preset", func(t *testing.T) {
+		key, err := contract.ParseUniswapV4PoolKey(uniswapV4PoolKey)
+		if err != nil {
+			t.Fatalf("parse uniswap v4 pool key: %v", err)
+		}
+		expectedCanonical := key.CanonicalString()
+
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected create session")
+		}
+
+		for _, input := range []string{"state", "1", "skip", "uniswap_v4"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance create wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetUniswapV4Price {
+			t.Fatalf("expected uniswap v4 price preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, uniswapV4PoolKey); err != nil {
+			t.Fatalf("apply uniswap v4 price preset: %v", err)
+		}
+		if session.Step != stepCondition {
+			t.Fatalf("expected condition step after DEX state preset, got %s", session.Step)
+		}
+		if session.Draft.MethodSignature != "Uniswap V4 pool price" {
+			t.Fatalf("expected uniswap v4 method signature, got %s", session.Draft.MethodSignature)
+		}
+		if session.Draft.ReturnType != "uint256" {
+			t.Fatalf("expected uint256 return type, got %s", session.Draft.ReturnType)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, uniswapV4PoolManager) {
+			t.Fatalf("expected uniswap v4 pool manager target, got %s", session.Draft.TargetAddress)
+		}
+		if !strings.Contains(session.Draft.QueryPlan, "uniswap_v4_slot0_to_price") {
+			t.Fatalf("expected uniswap v4 calc op in query plan, got %s", session.Draft.QueryPlan)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V4 Pool 价格") {
+			t.Fatalf("expected default DEX preset name, got %s", session.Draft.Name)
+		}
+		presetArg, ok := extractDEXPresetArg(session.Draft)
+		if !ok || !strings.EqualFold(presetArg, expectedCanonical) {
+			t.Fatalf("expected stored canonical pool key, got %q", presetArg)
+		}
+		poolID, ok := dexPresetMetadataString(session.Draft.MethodParams, dexPresetMetadataPoolIDKey)
+		if !ok || !strings.EqualFold(poolID, uniswapV4PoolID) {
+			t.Fatalf("expected stored pool id, got %q", poolID)
 		}
 
 		bot.clearSession(user.TelegramID)
@@ -1078,7 +1142,162 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 		if !strings.EqualFold(session.Draft.TargetAddress, uniswapPool) {
 			t.Fatalf("expected uniswap pool tx target, got %s", session.Draft.TargetAddress)
 		}
-		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap Pool 交易") {
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V3 Pool 交易") {
+			t.Fatalf("expected default DEX tx preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create uniswap v2 price preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected create session")
+		}
+
+		for _, input := range []string{"state", "1", "skip", "uniswap_v2"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance create wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetUniswapV2Price {
+			t.Fatalf("expected uniswap v2 price preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, uniswapV2Pair); err != nil {
+			t.Fatalf("apply uniswap v2 price preset: %v", err)
+		}
+		if session.Step != stepCondition {
+			t.Fatalf("expected condition step after DEX state preset, got %s", session.Step)
+		}
+		if session.Draft.MethodSignature != "Uniswap V2 pair price" {
+			t.Fatalf("expected uniswap v2 method signature, got %s", session.Draft.MethodSignature)
+		}
+		if session.Draft.ReturnType != "uint256" {
+			t.Fatalf("expected uint256 return type, got %s", session.Draft.ReturnType)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, uniswapV2Pair) {
+			t.Fatalf("expected uniswap v2 pair target, got %s", session.Draft.TargetAddress)
+		}
+		if !strings.Contains(session.Draft.QueryPlan, "reserve_ratio_to_price") {
+			t.Fatalf("expected reserve ratio calc op in query plan, got %s", session.Draft.QueryPlan)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V2 Pair 价格") {
+			t.Fatalf("expected default DEX preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create uniswap v2 tx preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected tx create session")
+		}
+
+		for _, input := range []string{"transaction", "1", "skip", "uniswap_v2_tx"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance tx wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected tx DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetUniswapV2Tx {
+			t.Fatalf("expected uniswap v2 tx preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, uniswapV2Pair); err != nil {
+			t.Fatalf("apply uniswap v2 tx preset: %v", err)
+		}
+		if session.Step != stepTxDirection {
+			t.Fatalf("expected tx direction step after tx preset, got %s", session.Step)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, uniswapV2Pair) {
+			t.Fatalf("expected uniswap v2 pair tx target, got %s", session.Draft.TargetAddress)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V2 Pair 交易") {
+			t.Fatalf("expected default DEX tx preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create aerodrome price preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected create session")
+		}
+
+		for _, input := range []string{"state", "8453", "skip", "aerodrome"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance create wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetAerodromePrice {
+			t.Fatalf("expected aerodrome price preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, aerodromePool); err != nil {
+			t.Fatalf("apply aerodrome price preset: %v", err)
+		}
+		if session.Step != stepCondition {
+			t.Fatalf("expected condition step after DEX state preset, got %s", session.Step)
+		}
+		if session.Draft.MethodSignature != "Aerodrome pool price" {
+			t.Fatalf("expected aerodrome method signature, got %s", session.Draft.MethodSignature)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, aerodromePool) {
+			t.Fatalf("expected aerodrome pool target, got %s", session.Draft.TargetAddress)
+		}
+		if !strings.Contains(session.Draft.QueryPlan, "sqrt_price_x96_to_price") {
+			t.Fatalf("expected v3-like price calc op in query plan, got %s", session.Draft.QueryPlan)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Aerodrome Pool 价格") {
+			t.Fatalf("expected default DEX preset name, got %s", session.Draft.Name)
+		}
+
+		bot.clearSession(user.TelegramID)
+	})
+
+	t.Run("create baseswap tx preset", func(t *testing.T) {
+		bot.startMonitorWizard(chatID, user)
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected tx create session")
+		}
+
+		for _, input := range []string{"transaction", "8453", "skip", "baseswap_tx"} {
+			if err := bot.advanceWizard(session, input); err != nil {
+				t.Fatalf("advance tx wizard with %q: %v", input, err)
+			}
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected tx DEX preset arg step, got %s", session.Step)
+		}
+		if session.DEXPresetKind != dexPresetBaseSwapTx {
+			t.Fatalf("expected baseswap tx preset kind, got %s", session.DEXPresetKind)
+		}
+
+		if err := bot.advanceWizard(session, baseswapPool); err != nil {
+			t.Fatalf("apply baseswap tx preset: %v", err)
+		}
+		if session.Step != stepTxDirection {
+			t.Fatalf("expected tx direction step after tx preset, got %s", session.Step)
+		}
+		if !strings.EqualFold(session.Draft.TargetAddress, baseswapPool) {
+			t.Fatalf("expected baseswap pool tx target, got %s", session.Draft.TargetAddress)
+		}
+		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "BaseSwap Pool 交易") {
 			t.Fatalf("expected default DEX tx preset name, got %s", session.Draft.Name)
 		}
 
@@ -1134,6 +1353,67 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 		}
 		if !strings.Contains(persisted.QueryPlan, "sqrt_price_x96_to_price") {
 			t.Fatalf("expected rebuilt DEX query plan to remain a v3 price preset, got %s", persisted.QueryPlan)
+		}
+	})
+
+	t.Run("edit uniswap v4 preset arg", func(t *testing.T) {
+		poolManager, queryPlan, canonicalInput, poolID, err := contract.BuildUniswapV4PoolPriceQueryPlanForChain(1, uniswapV4PoolKey)
+		if err != nil {
+			t.Fatalf("build uniswap v4 price plan: %v", err)
+		}
+		config := &models.MonitorConfig{
+			UserID:             user.ID,
+			ChainID:            eth.ChainID,
+			MonitorType:        string(models.MonitorTypeState),
+			Name:               "Uniswap V4 Pool Price",
+			TargetAddress:      poolManager,
+			MethodSignature:    "Uniswap V4 pool price",
+			MethodParams:       buildDEXPresetMetadata(canonicalInput, poolID),
+			QueryPlan:          queryPlan,
+			ReturnType:         "uint256",
+			ThresholdCondition: string(models.ThresholdAbove),
+			BalanceThreshold:   "1",
+			CheckInterval:      60,
+			IsActive:           true,
+		}
+		mustCreateMonitorConfig(t, db, config)
+
+		message, started := bot.handleEditMonitor(chatID, user, fmt.Sprint(config.ID))
+		if !started || message != "" {
+			t.Fatalf("expected DEX preset edit session to start, got started=%v message=%q", started, message)
+		}
+
+		session, ok := bot.getSession(user.TelegramID)
+		if !ok {
+			t.Fatalf("expected DEX preset edit session")
+		}
+		if err := bot.advanceWizard(session, "预设参数"); err != nil {
+			t.Fatalf("select DEX preset arg field: %v", err)
+		}
+		if session.Step != stepProtocolPresetArg {
+			t.Fatalf("expected DEX preset arg step, got %s", session.Step)
+		}
+		if err := bot.advanceWizard(session, "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2,0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48,500,10"); err != nil {
+			t.Fatalf("apply DEX preset arg edit: %v", err)
+		}
+
+		persisted, err := db.GetMonitorConfig(config.ID)
+		if err != nil {
+			t.Fatalf("load edited DEX preset monitor: %v", err)
+		}
+		if persisted == nil || !strings.EqualFold(persisted.TargetAddress, uniswapV4PoolManager) {
+			t.Fatalf("expected edited DEX preset target, got %#v", persisted)
+		}
+		if !strings.Contains(persisted.QueryPlan, "uniswap_v4_slot0_to_price") {
+			t.Fatalf("expected rebuilt DEX query plan to remain a v4 price preset, got %s", persisted.QueryPlan)
+		}
+		presetArg, ok := extractDEXPresetArg(persisted)
+		if !ok || !strings.EqualFold(presetArg, canonicalInput) {
+			t.Fatalf("expected canonical stored preset arg, got %q", presetArg)
+		}
+		persistedPoolID, ok := dexPresetMetadataString(persisted.MethodParams, dexPresetMetadataPoolIDKey)
+		if !ok || !strings.EqualFold(persistedPoolID, poolID) {
+			t.Fatalf("expected stored pool id, got %q", persistedPoolID)
 		}
 	})
 }

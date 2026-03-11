@@ -269,7 +269,7 @@ func monitorTypePrompt() string {
 
 可直接点击下面按钮，或回复类型名称。
 如果要创建利率 preset，请先选择“状态”，后续在“合约地址”步骤输入 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow。
-如果要创建 DEX Pool preset，可在“合约地址”步骤输入 uniswap / pancake / curve / fluid / balancer，或在“交易”监控里输入 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx。
+如果要创建 DEX Pool preset，可在“合约地址”步骤输入 uniswap（V3） / uniswap_v4 / uniswap_v2 / pancake / baseswap / alienbase / aerodrome / velodrome / curve / fluid / balancer，或在“交易”监控里输入 uniswap_tx（V3） / uniswap_v2_tx / pancake_tx / baseswap_tx / alienbase_tx / aerodrome_tx / velodrome_tx / curve_tx / fluid_tx / balancer_tx。
 可随时点击“取消”按钮结束当前操作。`
 }
 
@@ -802,7 +802,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 	case stepProtocolPresetArg:
 		if session.DEXPresetKind != "" {
 			if isDEXPricePresetKind(session.DEXPresetKind) {
-				targetAddress, queryPlan, returnType, err := buildDEXStatePreset(session.DEXPresetKind, input)
+				targetAddress, queryPlan, returnType, methodParams, _, err := buildDEXStatePreset(session.DEXPresetKind, session.Draft.ChainID, input)
 				if err != nil {
 					b.sendMessage(session.ChatID, err.Error())
 					return nil
@@ -813,10 +813,10 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 				session.Draft.QueryPlan = queryPlan
 				session.Draft.ReturnType = returnType
 				session.Draft.MethodABI = ""
-				session.Draft.MethodParams = nil
+				session.Draft.MethodParams = methodParams
 				clearStateMethodCallContext(session.Draft)
 				if strings.TrimSpace(session.Draft.Name) == "" {
-					session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress)
+					session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress, methodParams)
 				}
 				successMessage := dexPresetSuccessMessage(session.DEXPresetKind)
 				session.DEXPresetKind = ""
@@ -836,7 +836,7 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 
 			session.Draft.TargetAddress = targetAddress
 			if strings.TrimSpace(session.Draft.Name) == "" {
-				session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress)
+				session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress, nil)
 			}
 			successMessage := dexPresetSuccessMessage(session.DEXPresetKind)
 			session.DEXPresetKind = ""
@@ -1262,11 +1262,11 @@ func (b *Bot) findChainByID(chainID int64) (*models.Chain, bool) {
 func (b *Bot) targetAddressPrompt(monitorType string) string {
 	switch monitorType {
 	case string(models.MonitorTypeTransaction):
-		return "请输入要监控的钱包 / 合约地址；如需 DEX Pool 交易 preset，可直接回复 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx。"
+		return "请输入要监控的钱包 / 合约地址；如需 DEX Pool 交易 preset，可直接回复 uniswap_tx（V3） / uniswap_v2_tx / pancake_tx / baseswap_tx / alienbase_tx / aerodrome_tx / velodrome_tx / curve_tx / fluid_tx / balancer_tx。"
 	case string(models.MonitorTypeBalance):
 		return "请输入要监控的钱包地址。"
 	case string(models.MonitorTypeState):
-		return "请输入要监控的合约地址；如需利率 preset，可直接回复 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow；如需 DEX Pool 价格 preset，可直接回复 uniswap / pancake / curve / fluid / balancer。"
+		return "请输入要监控的合约地址；如需利率 preset，可直接回复 morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow；如需 DEX Pool 价格 preset，可直接回复 uniswap（V3） / uniswap_v4 / uniswap_v2 / pancake / baseswap / alienbase / aerodrome / velodrome / curve / fluid / balancer。"
 	default:
 		return "请输入要监控的合约地址。"
 	}

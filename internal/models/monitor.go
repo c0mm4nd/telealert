@@ -155,8 +155,20 @@ func (m *MonitorConfig) QueryPlanSummaryLabel() string {
 		return "Silo 借款利率预设"
 	case "Uniswap pool price":
 		return "Uniswap Pool 价格预设"
+	case "Uniswap V4 pool price":
+		return "Uniswap V4 Pool 价格预设"
+	case "Uniswap V2 pair price":
+		return "Uniswap V2 Pair 价格预设"
 	case "Pancake pool price":
 		return "Pancake Pool 价格预设"
+	case "BaseSwap pool price":
+		return "BaseSwap Pool 价格预设"
+	case "Alien Base pool price":
+		return "Alien Base Pool 价格预设"
+	case "Aerodrome pool price":
+		return "Aerodrome Pool 价格预设"
+	case "Velodrome pool price":
+		return "Velodrome Pool 价格预设"
 	case "Curve pool price":
 		return "Curve Pool 价格预设"
 	case "Fluid pool price":

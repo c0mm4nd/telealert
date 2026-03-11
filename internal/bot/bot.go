@@ -203,8 +203,8 @@ func (b *Bot) handleHelp() string {
 4. 在“合约地址”步骤直接输入：morpho（再选 borrow/supply） / morpho_borrow / morpho_supply(morpho_earn) / aave_supply / aave_borrow / euler_supply / euler_borrow / silo_supply / silo_borrow
 
 DEX Pool preset 用法：
-1. Pool 价格：选择“状态”后，在“合约地址”步骤直接输入 uniswap / pancake / curve / fluid / balancer
-2. Pool 交易：选择“交易”后，在“合约地址”步骤直接输入 uniswap_tx / pancake_tx / curve_tx / fluid_tx / balancer_tx
+1. Pool 价格：选择“状态”后，在“合约地址”步骤直接输入 uniswap（V3） / uniswap_v4 / uniswap_v2 / pancake / baseswap / alienbase / aerodrome / velodrome / curve / fluid / balancer
+2. Pool 交易：选择“交易”后，在“合约地址”步骤直接输入 uniswap_tx（V3） / uniswap_v2_tx / pancake_tx / baseswap_tx / alienbase_tx / aerodrome_tx / velodrome_tx / curve_tx / fluid_tx / balancer_tx
 
 创建或编辑过程中可随时点击“取消”。`
 }

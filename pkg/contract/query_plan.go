@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -196,6 +197,16 @@ func executeCalcStep(step QueryPlanStep, values map[string]interface{}) (interfa
 			return nil, fmt.Errorf("sqrt_price_x96_to_price expects 3 args")
 		}
 		return calculateSqrtPriceX96ToPrice(args[0], args[1], args[2])
+	case "reserve_ratio_to_price":
+		if len(args) != 4 {
+			return nil, fmt.Errorf("reserve_ratio_to_price expects 4 args")
+		}
+		return calculateReserveRatioToPrice(args[0], args[1], args[2], args[3])
+	case "uniswap_v4_slot0_to_price":
+		if len(args) != 3 {
+			return nil, fmt.Errorf("uniswap_v4_slot0_to_price expects 3 args")
+		}
+		return calculateUniswapV4Slot0ToPrice(args[0], args[1], args[2])
 	default:
 		return nil, fmt.Errorf("unsupported calc op: %s", step.Op)
 	}
@@ -327,6 +338,70 @@ func calculateSqrtPriceX96ToPrice(sqrtPriceX96Raw, token0DecimalsRaw, token1Deci
 	}
 
 	return numerator.Div(numerator, denominator).String(), nil
+}
+
+func calculateReserveRatioToPrice(reserve0Raw, reserve1Raw, token0DecimalsRaw, token1DecimalsRaw interface{}) (string, error) {
+	reserve0, err := parseBigInt(reserve0Raw)
+	if err != nil {
+		return "", fmt.Errorf("parse reserve0: %w", err)
+	}
+	reserve1, err := parseBigInt(reserve1Raw)
+	if err != nil {
+		return "", fmt.Errorf("parse reserve1: %w", err)
+	}
+	token0Decimals, err := parseBigInt(token0DecimalsRaw)
+	if err != nil {
+		return "", fmt.Errorf("parse token0 decimals: %w", err)
+	}
+	token1Decimals, err := parseBigInt(token1DecimalsRaw)
+	if err != nil {
+		return "", fmt.Errorf("parse token1 decimals: %w", err)
+	}
+	if !token0Decimals.IsInt64() || !token1Decimals.IsInt64() || token0Decimals.Sign() < 0 || token1Decimals.Sign() < 0 {
+		return "", fmt.Errorf("token decimals must be non-negative integers")
+	}
+	if reserve0.Sign() == 0 {
+		return "0", nil
+	}
+
+	numerator := new(big.Int).Mul(new(big.Int).Set(reserve1), new(big.Int).Set(morphoWAD))
+	denominator := new(big.Int).Set(reserve0)
+
+	decimalDelta := token0Decimals.Int64() - token1Decimals.Int64()
+	switch {
+	case decimalDelta > 0:
+		numerator.Mul(numerator, tenPow(decimalDelta))
+	case decimalDelta < 0:
+		denominator.Mul(denominator, tenPow(-decimalDelta))
+	}
+
+	return numerator.Div(numerator, denominator).String(), nil
+}
+
+func calculateUniswapV4Slot0ToPrice(slot0Raw, token0DecimalsRaw, token1DecimalsRaw interface{}) (string, error) {
+	slot0Hex, ok := slot0Raw.(string)
+	if !ok {
+		return "", fmt.Errorf("slot0 must be bytes32 hex string")
+	}
+	sqrtPriceX96, err := extractUniswapV4SqrtPriceX96(slot0Hex)
+	if err != nil {
+		return "", err
+	}
+	return calculateSqrtPriceX96ToPrice(sqrtPriceX96, token0DecimalsRaw, token1DecimalsRaw)
+}
+
+func extractUniswapV4SqrtPriceX96(slot0Hex string) (*big.Int, error) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(slot0Hex), "0x")
+	decoded, err := hex.DecodeString(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("decode slot0 bytes32: %w", err)
+	}
+	if len(decoded) != 32 {
+		return nil, fmt.Errorf("slot0 must be 32 bytes, got %d", len(decoded))
+	}
+
+	// Uniswap V4 packs sqrtPriceX96 into the low 160 bits of slot0.
+	return new(big.Int).SetBytes(decoded[12:]), nil
 }
 
 func morphoTaylorCompounded(rate *big.Int, elapsed uint64) *big.Int {
