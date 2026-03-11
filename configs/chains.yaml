@@ -87,3 +87,132 @@ chains:
     explorer_url: "https://basescan.org"
     decimals: 18
     is_active: true
+
+  - chain_id: 80094
+    name: "Berachain"
+    symbol: "BERA"
+    rpc_urls:
+      - "https://rpc.berachain.com"
+      - "https://berachain-rpc.publicnode.com"
+    ws_urls:
+      - "wss://berachain-rpc.publicnode.com"
+    explorer_url: "https://berascan.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 146
+    name: "Sonic"
+    symbol: "S"
+    rpc_urls:
+      - "https://rpc.soniclabs.com"
+      - "https://sonic.drpc.org"
+    explorer_url: "https://sonicscan.org"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 2020
+    name: "Ronin"
+    symbol: "RON"
+    rpc_urls:
+      - "https://api.roninchain.com/rpc"
+      - "https://ronin.drpc.org"
+    explorer_url: "https://app.roninchain.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 130
+    name: "Unichain"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://mainnet.unichain.org"
+      - "https://unichain.drpc.org"
+    explorer_url: "https://uniscan.xyz"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 59144
+    name: "Linea"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://rpc.linea.build"
+      - "https://linea.drpc.org"
+    explorer_url: "https://lineascan.build"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 999
+    name: "HyperEVM"
+    symbol: "HYPE"
+    rpc_urls:
+      - "https://rpc.hyperliquid.xyz/evm"
+    explorer_url: "https://hyperevmscan.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 9745
+    name: "Plasma"
+    symbol: "XPL"
+    rpc_urls:
+      - "https://rpc.plasma.to"
+    explorer_url: "https://plasmascan.to"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 42793
+    name: "Etherlink"
+    symbol: "XTZ"
+    rpc_urls:
+      - "https://node.mainnet.etherlink.com"
+    explorer_url: "https://explorer.etherlink.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 324
+    name: "zkSync Era"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://mainnet.era.zksync.io"
+      - "https://zksync.drpc.org"
+    explorer_url: "https://explorer.zksync.io"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 5000
+    name: "Mantle"
+    symbol: "MNT"
+    rpc_urls:
+      - "https://rpc.mantle.xyz"
+      - "https://mantle.drpc.org"
+    explorer_url: "https://mantlescan.xyz"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 534352
+    name: "Scroll"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://rpc.scroll.io"
+      - "https://scroll.drpc.org"
+    explorer_url: "https://scrollscan.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 250
+    name: "Fantom Opera"
+    symbol: "FTM"
+    rpc_urls:
+      - "https://rpc.fantom.network"
+      - "https://fantom.drpc.org"
+    explorer_url: "https://ftmscan.com"
+    decimals: 18
+    is_active: true
+
+  - chain_id: 81457
+    name: "Blast"
+    symbol: "ETH"
+    rpc_urls:
+      - "https://rpc.blast.io"
+      - "https://blast.drpc.org"
+    explorer_url: "https://blastscan.io"
+    decimals: 18
+    is_active: true
