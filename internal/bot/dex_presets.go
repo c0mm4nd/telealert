@@ -39,6 +39,7 @@ const (
 const (
 	dexPresetMetadataPresetArgKey = "preset_arg"
 	dexPresetMetadataPoolIDKey    = "pool_id"
+	dexTxPresetMarkerPrefix       = "dex_tx:"
 )
 
 func parseDEXPresetKind(monitorType string, input string) (dexPresetKind, bool) {
@@ -274,7 +275,7 @@ func dexPresetSuccessMessage(kind dexPresetKind) string {
 	case dexPresetBalancerPrice:
 		return "已生成 Balancer Pool 价格查询方案。\n返回值类型固定为 uint256（rate，1e18）。\n"
 	case dexPresetUniswapTx, dexPresetUniswapV2Tx, dexPresetPancakeTx, dexPresetBaseSwapTx, dexPresetAlienBaseTx, dexPresetAerodromeTx, dexPresetVelodromeTx, dexPresetCurveTx, dexPresetFluidTx, dexPresetBalancerTx:
-		return fmt.Sprintf("已将监控目标设置为 %s。\n", dexPresetLabel(kind))
+		return fmt.Sprintf("已将监控目标设置为 %s。\n将按 DEX 交易日志监控，并在告警中附带最新池价（如可解析）。\n", dexPresetLabel(kind))
 	default:
 		return "已生成 DEX Pool 查询方案。\n"
 	}
@@ -336,6 +337,13 @@ func buildDEXTxPreset(kind dexPresetKind, input string) (string, error) {
 		return "", fmt.Errorf("地址格式不正确，请输入有效的 EVM 地址")
 	}
 	return address, nil
+}
+
+func dexTxPresetMarker(kind dexPresetKind) string {
+	if !isDEXTxPresetKind(kind) {
+		return ""
+	}
+	return dexTxPresetMarkerPrefix + string(kind)
 }
 
 func extractDEXPresetArg(config *models.MonitorConfig) (string, bool) {

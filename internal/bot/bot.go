@@ -830,11 +830,11 @@ func (b *Bot) formatMonitorSummary(config *models.MonitorConfig, chainMap map[in
 }
 
 func (b *Bot) monitorCurrentValueSummary(config *models.MonitorConfig) string {
-	if config.MonitorType != string(models.MonitorTypeState) && config.MonitorType != string(models.MonitorTypeBalance) && !config.IsStateMonitor() {
+	if config.MonitorType != string(models.MonitorTypeState) && config.MonitorType != string(models.MonitorTypeBalance) && config.MonitorType != string(models.MonitorTypeTransaction) && !config.IsStateMonitor() {
 		return ""
 	}
 
-	if b.monitorMgr != nil {
+	if b.monitorMgr != nil && config.MonitorType != string(models.MonitorTypeTransaction) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
@@ -855,6 +855,12 @@ func (b *Bot) monitorCurrentValueSummary(config *models.MonitorConfig) string {
 			return config.LastBalance + " (缓存)"
 		}
 		return "暂无"
+	}
+	if config.MonitorType == string(models.MonitorTypeTransaction) {
+		if strings.TrimSpace(config.LastValue) != "" {
+			return config.LastValue + " (缓存)"
+		}
+		return ""
 	}
 	if strings.TrimSpace(config.LastValue) != "" {
 		return config.LastValue + " (缓存)"

@@ -835,6 +835,12 @@ func (b *Bot) advanceWizard(session *monitorWizardSession, input string) error {
 			}
 
 			session.Draft.TargetAddress = targetAddress
+			session.Draft.MethodSignature = dexTxPresetMarker(session.DEXPresetKind)
+			session.Draft.MethodABI = ""
+			session.Draft.MethodParams = nil
+			clearStateMethodCallContext(session.Draft)
+			session.Draft.QueryPlan = ""
+			session.Draft.ReturnType = ""
 			if strings.TrimSpace(session.Draft.Name) == "" {
 				session.Draft.Name = dexPresetDefaultName(session.DEXPresetKind, targetAddress, nil)
 			}

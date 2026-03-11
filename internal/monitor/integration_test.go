@@ -22,6 +22,8 @@ const (
 	usdcMainnetAddress     = "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 	wethMainnetAddress     = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 	vitalikMainnetAddress  = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+	uniswapV3PoolAddress   = "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"
+	balancerPoolAddress    = "0xa13A9247ea42D743238089903570127DdA72fE44"
 	transferEventSignature = "Transfer(address,address,uint256)"
 	wethApproveABI         = `[{"name":"approve","type":"function","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"amount","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]}]`
 	usdcPauseABI           = `[{"name":"pause","type":"function","stateMutability":"nonpayable","inputs":[],"outputs":[]}]`
@@ -306,6 +308,99 @@ func TestTransactionMonitorCheck_RealRPC(t *testing.T) {
 		t.Fatal("expected transaction monitor to enqueue at least one alert")
 	}
 	assertRuntimeState(t, db, config, 1, "")
+}
+
+func TestTransactionMonitorCheck_DEXTrades_RealRPC(t *testing.T) {
+	testCases := []struct {
+		name     string
+		target   string
+		marker   string
+		kind     string
+		lookback int64
+	}{
+		{
+			name:     "UniswapV3",
+			target:   uniswapV3PoolAddress,
+			marker:   "dex_tx:uniswap_tx",
+			kind:     "uniswap_tx",
+			lookback: 200,
+		},
+		{
+			name:     "Balancer",
+			target:   balancerPoolAddress,
+			marker:   "dex_tx:balancer_tx",
+			kind:     "balancer_tx",
+			lookback: 5000,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, client, chainInfo, queue, user := newMonitorDeps(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			latestBlock, err := client.GetLatestBlockNumber(ctx)
+			if err != nil {
+				t.Fatalf("get latest block: %v", err)
+			}
+			if latestBlock < uint64(tc.lookback+2) {
+				t.Fatalf("unexpected latest block number: %d", latestBlock)
+			}
+
+			config := &models.MonitorConfig{
+				UserID:           user.ID,
+				ChainID:          chainInfo.ChainID,
+				MonitorType:      string(models.MonitorTypeTransaction),
+				Name:             "real dex tx monitor",
+				TargetAddress:    tc.target,
+				MethodSignature:  tc.marker,
+				TxDirection:      models.TxDirectionBoth,
+				MinValue:         "0",
+				CheckInterval:    60,
+				LastCheckedBlock: int64(latestBlock - uint64(tc.lookback)),
+				IsActive:         true,
+			}
+			mustCreateConfig(t, db, config)
+
+			monitor := NewTransactionMonitor(config, client, chainInfo, queue, db, zap.NewNop())
+			refs, err := monitor.loadDEXTradeRefs(ctx, tc.kind, int64(latestBlock)-tc.lookback, int64(latestBlock))
+			if err != nil {
+				t.Fatalf("load recent dex trade refs: %v", err)
+			}
+			if len(refs) == 0 {
+				t.Skipf("no recent dex trade refs found for %s in last %d blocks", tc.target, tc.lookback)
+			}
+
+			config.LastCheckedBlock = refs[0].BlockNumber - 1
+			if err := monitor.check(ctx); err != nil {
+				t.Fatalf("dex transaction monitor check failed: %v", err)
+			}
+			if config.LastCheckedBlock == 0 {
+				t.Fatal("expected dex transaction monitor to update last checked block")
+			}
+			if config.QueryCount != 1 {
+				t.Fatalf("expected dex transaction monitor query count 1, got %d", config.QueryCount)
+			}
+			if config.LastValue == "" {
+				t.Fatal("expected dex transaction monitor to cache latest pool price")
+			}
+			if queue.Len() == 0 {
+				t.Fatal("expected dex transaction monitor to enqueue at least one alert")
+			}
+
+			alertCtx, alertCancel := context.WithTimeout(context.Background(), time.Second)
+			defer alertCancel()
+			alertItem, ok := queue.Pop(alertCtx)
+			if !ok || alertItem == nil {
+				t.Fatal("expected queued dex transaction alert")
+			}
+			if !strings.Contains(alertItem.Message, "最新池价:") {
+				t.Fatalf("expected dex transaction alert to include latest pool price, got %s", alertItem.Message)
+			}
+			assertRuntimeState(t, db, config, 1, "")
+		})
+	}
 }
 
 func newMonitorDeps(t *testing.T) (*storage.DB, *chain.Client, *models.Chain, *alert.Queue, *models.User) {

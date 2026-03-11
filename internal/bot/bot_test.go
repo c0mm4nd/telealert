@@ -1142,6 +1142,9 @@ func TestDEXPresetWizardFlows(t *testing.T) {
 		if !strings.EqualFold(session.Draft.TargetAddress, uniswapPool) {
 			t.Fatalf("expected uniswap pool tx target, got %s", session.Draft.TargetAddress)
 		}
+		if session.Draft.MethodSignature != dexTxPresetMarker(dexPresetUniswapTx) {
+			t.Fatalf("expected uniswap tx marker, got %s", session.Draft.MethodSignature)
+		}
 		if session.Draft.Name == "" || !strings.Contains(session.Draft.Name, "Uniswap V3 Pool 交易") {
 			t.Fatalf("expected default DEX tx preset name, got %s", session.Draft.Name)
 		}

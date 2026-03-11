@@ -125,6 +125,15 @@ func (m *TransactionMonitor) check(ctx context.Context) (err error) {
 		return nil
 	}
 
+	if kind, ok := detectDEXTxPresetKind(m.config); ok {
+		if err := m.checkDEXTrades(ctx, kind, fromBlock, int64(latestBlock)); err != nil {
+			return err
+		}
+		m.config.LastCheckedBlock = int64(latestBlock)
+		m.config.QueryCount++
+		return nil
+	}
+
 	signer := types.LatestSignerForChainID(big.NewInt(m.chainInfo.ChainID))
 	minValue := parseMinValue(m.config.MinValue)
 	targetAddress := common.HexToAddress(m.config.TargetAddress)
