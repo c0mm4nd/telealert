@@ -50,9 +50,11 @@ TELEGRAM_BOT_TOKEN=your_bot_token_here
 可选环境变量：
 
 ```bash
+TELEALERT_IMAGE=ghcr.io/c0mm4nd/telealert:latest
 ALCHEMY_API_KEY=your_alchemy_key
 INFURA_API_KEY=your_infura_key
 ETHERSCAN_API_KEY=your_etherscan_api_key
+ETHERSCAN_API_URL=https://api.etherscan.io/v2/api
 ```
 
 也可以先编译再运行：
@@ -67,10 +69,23 @@ go build -o telealert cmd/telealert/main.go
 ```bash
 cp .env.example .env
 cp configs/config.yaml.example configs/config.yaml
-docker compose up -d --build
+docker compose up -d
 ```
 
-容器会挂载本地的 `data/`、`logs/`、`backups/` 和 `configs/`。
+`docker-compose.yml` 默认使用 `ghcr.io/c0mm4nd/telealert:latest`，并会挂载本地的 `data/`、`logs/`、`backups/` 和 `configs/`。如果要切换到其他 tag 或你自己的镜像，可在 `.env` 中覆盖 `TELEALERT_IMAGE`。
+
+## 镜像发布
+
+仓库已配置 GitHub Actions 自动发布 Docker 镜像到 GHCR：
+
+- push 到 `main` 时发布分支镜像和 `latest`
+- push `v*` tag 时发布对应版本 tag
+
+默认镜像地址：
+
+```text
+ghcr.io/c0mm4nd/telealert:latest
+```
 
 ## 常用命令
 

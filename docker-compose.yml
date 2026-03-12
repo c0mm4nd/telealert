@@ -2,13 +2,16 @@ version: '3.8'
 
 services:
   telealert:
-    build: .
+    image: ${TELEALERT_IMAGE:-ghcr.io/c0mm4nd/telealert:latest}
     container_name: telealert
+    pull_policy: always
     restart: unless-stopped
     environment:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - ALCHEMY_API_KEY=${ALCHEMY_API_KEY:-}
       - INFURA_API_KEY=${INFURA_API_KEY:-}
+      - ETHERSCAN_API_KEY=${ETHERSCAN_API_KEY:-}
+      - ETHERSCAN_API_URL=${ETHERSCAN_API_URL:-}
     volumes:
       - ./data:/root/data
       - ./logs:/root/logs

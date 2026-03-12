@@ -50,6 +50,9 @@ tail -f ./logs/telealert.log
 编辑 `.env` 文件：
 
 ```bash
+# Optional: override the default published image used by docker compose
+TELEALERT_IMAGE=ghcr.io/c0mm4nd/telealert:latest
+
 TELEGRAM_BOT_TOKEN=your_bot_token_here
 
 # Optional: RPC API Keys for better rate limits
@@ -58,6 +61,7 @@ INFURA_API_KEY=your_infura_key
 
 # Optional: auto-complete verified read-only method ABI from Etherscan V2
 ETHERSCAN_API_KEY=your_etherscan_api_key
+ETHERSCAN_API_URL=https://api.etherscan.io/v2/api
 ```
 
 ### 应用配置
@@ -163,10 +167,12 @@ sudo systemctl status telealert
 ### 使用 Docker Compose
 
 ```bash
-docker-compose up -d
-docker-compose logs -f
-docker-compose stop
+docker compose up -d
+docker compose logs -f
+docker compose stop
 ```
+
+默认会拉取 `ghcr.io/c0mm4nd/telealert:latest`。如需切换镜像或 tag，可在 `.env` 中覆盖 `TELEALERT_IMAGE`。
 
 ## 🔒 安全建议
 
